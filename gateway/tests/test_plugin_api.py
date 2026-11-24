@@ -323,5 +323,150 @@ class PayloadTests(unittest.TestCase):
         self.assertNotIn("sk-b", json.dumps(records))
 
 
+class XaiBillingTests(unittest.TestCase):
+    def test_weekly_used_percent_and_prepaid_cents_stay_reported(self):
+        parsed = api._parse_xai_billing({
+            "subscription_tier": "SuperGrok Heavy",
+            "config": {
+                "creditUsagePercent": 28.4,
+                "currentPeriod": {"type": "SUBSCRIPTION_PERIOD_WEEKLY", "end": "2099-01-07T00:00:00Z"},
+                "prepaidBalance": {"val": "1250"},
+            },
+        })
+        self.assertEqual(parsed["windows"], [{
+            "label": "Weekly", "used_percent": 28.4,
+            "resets_at": "2099-01-07T00:00:00Z", "scope": "account",
+        }])
+        self.assertEqual(parsed["balances"], [{
+            "remaining": 12.5, "currency": "USD", "scope": "account", "label": "Prepaid balance",
+        }])
+        self.assertEqual(parsed["plan"], "SuperGrok Heavy")
+        self.assertNotIn("messageCode", parsed)
+
+    def test_omitted_included_usage_is_not_a_gauge(self):
+        parsed = api._parse_xai_billing({
+            "subscription_tier": "SuperGrok",
+            "config": {
+                "currentPeriod": {
+                    "type": "SUBSCRIPTION_PERIOD_WEEKLY",
+                    "start": "2099-01-01T00:00:00Z",
+                    "end": "2099-01-07T00:00:00Z",
+                },
+                "prepaidBalance": {"val": "0"},
+                "onDemandUsed": {"val": "9000"},
+            },
+        })
+        self.assertEqual(parsed["windows"], [])
+        self.assertEqual(parsed["messageCode"], "usage_omitted")
+        self.assertEqual(parsed["balances"][0]["remaining"], 0.0)
+        self.assertNotIn("onDemand", json.dumps(parsed))
+
+    def test_expired_oauth_is_refreshed_before_the_billing_read(self):
+        seen = {}
+        refreshed = AnthropicUsageTests.entry(token="fresh-token", entry_id="x1", label="grok")
+
+        def refresh(entry):
+            seen["refreshed"] = entry.id
+            return refreshed
+
+        def fetch(token):
+            seen["fetched_with"] = token
+            return {
+                "subscription_tier": "SuperGrok",
+                "config": {
+                    "creditUsagePercent": 28.4,
+                    "currentPeriod": {"type": "SUBSCRIPTION_PERIOD_WEEKLY", "end": "2099-01-07T00:00:00Z"},
+                    "prepaidBalance": {"val": "1250"},
+                },
+            }
+
+        report = api._xai_usage_from(
+            [AnthropicUsageTests.entry(token="stale-token", entry_id="x1")],
+            refresh, fetch, lambda entry: True,
+        )
+        self.assertEqual(seen, {"refreshed": "x1", "fetched_with": "fresh-token"})
+        self.assertEqual(report["inventory"]["slug"], "xai-oauth")
+        self.assertEqual(report["inventory"]["usage"]["windows"][0]["used_percent"], 28.4)
+        self.assertEqual(report["inventory"]["plan_usage"]["plan"], "SuperGrok")
+        self.assertEqual(report["providers"][0]["balances"][0]["remaining"], 12.5)
+        dumped = json.dumps(report)
+        self.assertNotIn("fresh-token", dumped)
+        self.assertNotIn("stale-token", dumped)
+
+
+class SubscriptionUsageTests(unittest.TestCase):
+    def test_supergrok_remaining_joins_the_credits_inventory(self):
+        inventory = [{"slug": "anthropic", "name": "Anthropic", "authenticated": True}]
+        records: list = []
+        original_xai, original_anthropic = api._xai_usage_inventory, api._anthropic_usage_inventory
+        api._anthropic_usage_inventory = lambda: None
+        api._xai_usage_inventory = lambda: {
+            "inventory": {
+                "slug": "xai-oauth", "name": "xAI", "authenticated": True,
+                "usage": {"windows": [{"label": "Weekly", "used_percent": 28.4, "scope": "account"}]},
+            },
+            "providers": [{
+                "slug": "xai-oauth", "name": "xAI", "status": "ok",
+                "balances": [{"remaining": 12.5, "currency": "USD", "scope": "account", "label": "Prepaid balance"}],
+            }],
+        }
+        try:
+            api._attach_subscription_usage(inventory, records)
+        finally:
+            api._xai_usage_inventory = original_xai
+            api._anthropic_usage_inventory = original_anthropic
+        self.assertEqual([row["slug"] for row in inventory], ["anthropic", "xai-oauth"])
+        self.assertEqual(records[0]["balances"][0]["remaining"], 12.5)
+        self.assertEqual(inventory[1]["usage"]["windows"][0]["used_percent"], 28.4)
+
+
+class CodexUsageTests(unittest.TestCase):
+    def test_session_window_and_finite_credit_balance_are_reported(self):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        snapshot = SimpleNamespace(
+            plan="Plus",
+            raw={"credits": {"has_credits": True, "balance": 4.5}},
+            windows=[SimpleNamespace(
+                label="5 hour", used_percent=23.0,
+                reset_at=datetime(2099, 1, 1, tzinfo=timezone.utc), scope="account",
+            )],
+        )
+        report = api._codex_usage_from(
+            [AnthropicUsageTests.entry(label="codex")],
+            lambda entry: entry, lambda token: snapshot, lambda entry: False,
+        )
+        window = report["inventory"]["usage"]["windows"][0]
+        self.assertEqual(report["inventory"]["slug"], "openai-codex")
+        self.assertEqual(window["used_percent"], 23.0)
+        self.assertEqual(window["label"], "5 hour")
+        self.assertEqual(report["providers"][0]["balances"][0], {
+            "remaining": 4.5, "currency": "USD", "scope": "account", "label": "Credit balance",
+        })
+        self.assertEqual(report["inventory"]["plan_usage"]["plan"], "Plus")
+        self.assertNotIn("access_token", json.dumps(report))
+
+    def test_codex_remaining_joins_the_credits_inventory(self):
+        inventory: list = []
+        records: list = []
+        originals = (api._anthropic_usage_inventory, api._xai_usage_inventory, getattr(api, "_codex_usage_inventory", None))
+        api._anthropic_usage_inventory = lambda: None
+        api._xai_usage_inventory = lambda: None
+        api._codex_usage_inventory = lambda: {
+            "inventory": {"slug": "openai-codex", "authenticated": True, "usage": {"windows": [{"used_percent": 23.0}]}},
+            "providers": [{"slug": "openai-codex", "status": "ok", "balances": [{"remaining": 4.5, "currency": "USD", "scope": "account"}]}],
+        }
+        try:
+            api._attach_subscription_usage(inventory, records)
+        finally:
+            api._anthropic_usage_inventory, api._xai_usage_inventory = originals[0], originals[1]
+            if originals[2] is None:
+                delattr(api, "_codex_usage_inventory")
+            else:
+                api._codex_usage_inventory = originals[2]
+        self.assertEqual(inventory[0]["slug"], "openai-codex")
+        self.assertEqual(records[0]["balances"][0]["remaining"], 4.5)
+
+
 if __name__ == "__main__":
     unittest.main()

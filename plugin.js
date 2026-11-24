@@ -315,13 +315,18 @@ export default {
             account.dataset.quotaDetailOwner=label;account.dataset.quotaDetailKey=`${block.dataset.quotaDetailKey}:usage:${i}`;
             account.append(el('div','quota-muted',label));
             const known = a.state !== 'unknown' && a.state !== 'unavailable';
-            if (!known || !addWindows(account,a.windows)) note(account,a.state === 'unavailable' ? 'Sign-in unavailable' : 'Usage not available',true);
+            if (a.state === 'omitted') note(account,'Included usage not reported by this provider',true);
+            else if (!known || !addWindows(account,a.windows)) note(account,a.state === 'unavailable' ? 'Sign-in unavailable' : 'Usage not available',true);
             if (a.state === 'limited') note(account,resetLabel(a.resets_at) || 'Currently limited · reset time unavailable',true);
             block.append(account);
           });
-        } else if (!addWindows(block,p.usage?.windows) && !credits && !billingRows && !spendRows) {
-          const reason={credential_missing:'Configured · sign-in or API key unavailable',credentials_unavailable:'Configured · sign-in or API key unavailable',permission_required:'Usage requires provider billing permission',fetch_failed:'Provider usage fetch failed · retry later'};
-          note(block,reason[p.reasonCode] || 'Usage not available from this provider',true);
+        } else if (!addWindows(block,p.usage?.windows)) {
+          if (p.reasonCode === 'usage_omitted') {
+            note(block,'Included usage not reported by this provider',true);
+          } else if (!credits && !billingRows && !spendRows) {
+            const reason={credential_missing:'Configured · sign-in or API key unavailable',credentials_unavailable:'Configured · sign-in or API key unavailable',permission_required:'Usage requires provider billing permission',fetch_failed:'Provider usage fetch failed · retry later'};
+            note(block,reason[p.reasonCode] || 'Usage not available from this provider',true);
+          }
         }
         panel.append(block);
       }

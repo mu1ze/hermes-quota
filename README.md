@@ -6,7 +6,7 @@ A Hermes Desktop plugin that shows provider quotas and balances in a sidebar pop
 
 Copy `plugin.js` into `$HERMES_HOME/desktop-plugins/quota/` (default: `~/.hermes/desktop-plugins/quota/`). Desktop loads disk plugins automatically; if needed, use **⌘K → Reload desktop plugins**. Disable it in Desktop’s plugin settings.
 
-This repository contains the Desktop frontend (`plugin.js`) and a gateway adapter (`gateway/quota/`) for API-key credit balances, Anthropic OAuth session limits, and Antigravity subscription quota. The built-in model and Nous billing RPCs do not require an additional adapter. Spend reporting still requires a compatible gateway endpoint; that adapter is not included. This plugin is not listed in the Hermes Marketplace.
+This repository contains the Desktop frontend (`plugin.js`) and a gateway adapter (`gateway/quota/`) for API-key credit balances, OAuth subscription remaining quota (Anthropic session limits, OpenAI Codex session windows and credit balance, xAI SuperGrok weekly usage and prepaid balance), and Antigravity subscription quota. The built-in model and Nous billing RPCs do not require an additional adapter. Spend reporting still requires a compatible gateway endpoint; that adapter is not included. This plugin is not listed in the Hermes Marketplace.
 
 Click **Quota** in the sidebar to open the lightweight anchored popover. Escape or clicking outside closes it. There is also a **Show quota and balances** command.
 
@@ -42,7 +42,7 @@ Fixture tests verify rendering, not which providers are available on your gatewa
 
 ## Gateway adapter: API-key credit balances
 
-`gateway/quota/` is the backend that serves `ctx.rest('/credits')` (mounted at `/api/plugins/quota/credits` on the selected gateway). It reports balances for every provider configured with an **API key** in the active profile — credential-pool entries with `auth_type: api_key` plus registry env-var keys. OAuth/subscription providers are out of scope here; the Desktop reads those through `model.options` and native `billing.state`.
+`gateway/quota/` is the backend that serves `ctx.rest('/credits')` (mounted at `/api/plugins/quota/credits` on the selected gateway). It reports balances for every provider configured with an **API key** in the active profile — credential-pool entries with `auth_type: api_key` plus registry env-var keys — and remaining subscription quota for OAuth accounts (Anthropic, OpenAI Codex, xAI SuperGrok). The Desktop reads other subscription providers through `model.options` and native `billing.state`.
 
 Supported balance APIs:
 
@@ -58,6 +58,14 @@ Other API-key providers (Gemini/Google AI Studio, Anthropic, xAI, ...) have no p
 ### Anthropic OAuth session limits
 
 The adapter also reports Claude session/weekly limits for Anthropic accounts connected via OAuth (`usage.windows`, or `usage.accounts` for several logins), merged into the same `/credits` response inventory. The core's read-only quota path never refreshes an expired OAuth token, which silently hides these gauges; the adapter refreshes through the credential pool's own locked, persisted rotation (`try_refresh_matching`) — single-use refresh grants are never spent uncommitted — then reads `api.anthropic.com/api/oauth/usage` via the core fetcher. API-key Anthropic credentials are skipped (the endpoint is OAuth-only).
+
+### OpenAI Codex session windows and credit balance
+
+Codex OAuth accounts (`openai-codex` credential pool) report their session usage windows (e.g. "5 hour") and any finite prepaid credit balance through the core's `fetch_account_usage` path. The adapter refreshes expiring tokens through the same locked pool rotation before reading. Unlimited credit plans produce no balance row; a missing or non-finite balance is omitted rather than shown as zero. Multiple Codex logins appear as separate accounts.
+
+### xAI SuperGrok weekly usage and prepaid balance
+
+SuperGrok OAuth accounts (`xai-oauth` credential pool) report their included weekly usage percentage and prepaid dollar balance from the Grok CLI billing endpoint (`cli-chat-proxy.grok.com/v1/billing?format=credits`). The adapter refreshes expiring tokens through the locked pool rotation, then reads the billing config. `creditUsagePercent` is the **used** fraction; the UI displays the remaining percentage. Prepaid balance is reported in integer cents and converted to USD. When the provider omits the usage percentage but the billing period is known, the adapter emits `usage_omitted` and the UI labels it "Included usage not reported by this provider" — never a fabricated 0% or 100% gauge. API-key xAI credentials are skipped (the billing endpoint is OAuth-only).
 
 **Reload caveat:** with the default `plugins.isolation: in_process`, an already-mounted plugin keeps its imported module until the gateway restarts. After updating `plugin_api.py`, run `hermes gateway restart` from a shell outside the gateway (or wait for the next restart) before the new code serves requests.
 

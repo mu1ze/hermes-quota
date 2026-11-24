@@ -173,7 +173,46 @@ async function setup(payload, antigravity = null, credits = null, billing = null
   const tick=()=>new Promise(r=>setTimeout(r,20)); await tick();
   return {dom,calls,tick,cleanup(){for(const t of timers)clearTimeout(t);for(const fn of disposers.reverse())fn();dom.window.close();}};
 }
-test('sidebar button opens quota popover with remaining usage, not spent usage',async()=>{
+test('SuperGrok weekly remaining and prepaid dollars appear together', async () => {
+  const h = await setup(
+    {providers: [{slug: 'xai-oauth', name: 'xAI', authenticated: true}]},
+    null,
+    {providers: [{slug: 'xai-oauth', name: 'xAI', status: 'ok', balances: [{label: 'Prepaid balance', remaining: 12.5, currency: 'USD', scope: 'account'}]}],
+     inventory: [{slug: 'xai-oauth', name: 'xAI', authenticated: true, plan_usage: {plan: 'SuperGrok Heavy'}, usage: {available: true, windows: [{label: 'Weekly', used_percent: 28.4, resets_at: '2099-01-07T00:00:00Z', scope: 'account'}]}}]},
+  );
+  try {
+    document.querySelector('[data-quota-trigger]').click();
+    await h.tick();
+    const p = document.querySelector('[data-quota-popover]');
+    assert.match(p.textContent, /Weekly/);
+    assert.match(p.textContent, /72% left/);
+    assert.match(p.textContent, /12.50 USD/);
+    assert.match(p.textContent, /SuperGrok Heavy/);
+    assert.doesNotMatch(p.textContent, /28% left|Usage not available/);
+    const meter = p.querySelector('[role="meter"]');
+    assert.ok(meter);
+    assert.equal(Number(meter.getAttribute('aria-valuenow')), 72);
+  } finally { h.cleanup(); }
+});
+test('Omitted included usage is labeled and never drawn as a full gauge', async () => {
+  const h = await setup(
+    {providers: [{slug: 'xai-oauth', name: 'xAI', authenticated: true}]},
+    null,
+    {providers: [{slug: 'xai-oauth', name: 'xAI', status: 'ok', balances: [{label: 'Prepaid balance', remaining: 12.5, currency: 'USD', scope: 'account'}]}],
+     inventory: [{slug: 'xai-oauth', name: 'xAI', authenticated: true, reasonCode: 'usage_omitted', plan_usage: {plan: 'SuperGrok'}}]},
+  );
+  try {
+    document.querySelector('[data-quota-trigger]').click();
+    await h.tick();
+    const p = document.querySelector('[data-quota-popover]');
+    assert.match(p.textContent, /12.50 USD/);
+    assert.match(p.textContent, /SuperGrok/);
+    assert.match(p.textContent, /Included usage not reported/);
+    assert.equal(p.querySelectorAll('[role="meter"]').length, 0);
+    assert.doesNotMatch(p.textContent, /100% left|0% left/);
+  } finally { h.cleanup(); }
+});
+test('sidebar button opens quota popover with remaining usage, not spent usage', async () => {
   const h=await setup({providers:[{slug:'openai-codex',name:'OpenAI Codex',authenticated:true,auth_type:'oauth',usage:{windows:[{label:'5 hour',used_percent:23,resets_at:'2099-01-01T00:00:00Z'}]}}]});
   try {
     const b=document.querySelector('[data-quota-trigger]');assert.ok(b,'sidebar trigger exists');b.click();await h.tick();

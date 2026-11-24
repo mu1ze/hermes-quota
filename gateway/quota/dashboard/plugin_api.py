@@ -269,19 +269,62 @@ async def _build_payload() -> dict[str, Any]:
         {"slug": slug, "name": _provider_name(slug), "authenticated": True}
         for slug in sorted({r["slug"] for r in records})
     ]
-    # OAuth session limits (Anthropic/Claude): the core's read-only quota path
-    # never refreshes an expired OAuth token, so a stale access token silently
-    # hides the session gauges. Refresh through the credential pool's own
-    # locked, persisted rotation and report the windows as inventory usage.
-    anthropic = await asyncio.to_thread(_anthropic_usage_inventory)
-    if anthropic is not None:
-        inventory.append(anthropic)
+    # OAuth session/credit reads refresh an expiring token through the pool's
+    # own locked rotation, then report provider-stated remaining. A missing
+    # percent is never filled in.
+    records = list(records)
+    await asyncio.to_thread(_attach_subscription_usage, inventory, records)
     return {
-        "providers": list(records),
+        "providers": records,
         "inventory": inventory,
         "spend": [],
         "fetchedAt": datetime.now(timezone.utc).isoformat(),
     }
+
+
+def _parse_xai_billing(payload: Any) -> Optional[dict[str, Any]]:
+    """SuperGrok billing body. ``creditUsagePercent`` is used, not remaining.
+    Prepaid ``val`` is integer cents. A missing percent never becomes a window."""
+    if not isinstance(payload, dict):
+        return None
+    config = payload.get("config")
+    if not isinstance(config, dict):
+        return None
+    period = config.get("currentPeriod") if isinstance(config.get("currentPeriod"), dict) else config.get("current_period")
+    period = period if isinstance(period, dict) else {}
+    period_type = str(period.get("type") or "")
+    raw_percent = config.get("creditUsagePercent") if "creditUsagePercent" in config else config.get("credit_usage_percent")
+    percent = _finite(raw_percent)
+    windows: list[dict[str, Any]] = []
+    if percent is not None and 0.0 <= percent <= 100.0:
+        label = "Weekly" if period_type.endswith("WEEKLY") else "Usage"
+        window: dict[str, Any] = {"label": label, "used_percent": percent, "scope": "account"}
+        reset = period.get("end")
+        if isinstance(reset, str) and reset.strip():
+            window["resets_at"] = reset.strip()
+        windows.append(window)
+    balances: list[dict[str, Any]] = []
+    prepaid = config.get("prepaidBalance") if isinstance(config.get("prepaidBalance"), dict) else config.get("prepaid_balance")
+    if isinstance(prepaid, dict):
+        cents = prepaid.get("val")
+        amount = None
+        if isinstance(cents, str) and cents.strip().lstrip("-").isdigit():
+            amount = int(cents.strip()) / 100.0
+        elif isinstance(cents, int) and not isinstance(cents, bool):
+            amount = cents / 100.0
+        if amount is not None:
+            balances.append({"remaining": amount, "currency": "USD", "scope": "account", "label": "Prepaid balance"})
+    plan = payload.get("subscription_tier") or payload.get("subscriptionTier")
+    parsed: dict[str, Any] = {"windows": windows, "balances": balances}
+    if isinstance(plan, str) and plan.strip():
+        parsed["plan"] = plan.strip()
+    percent_field = "creditUsagePercent" in config or "credit_usage_percent" in config
+    period_known = period_type.endswith("WEEKLY") or period_type.endswith("MONTHLY")
+    bounds = [period.get(key) for key in ("start", "end")]
+    has_bound = any(isinstance(bound, str) and bound.strip() for bound in bounds)
+    if not windows and not percent_field and period_known and has_bound:
+        parsed["messageCode"] = "usage_omitted"
+    return parsed
 
 
 def _usage_wire_windows(snapshot: Any) -> list[dict[str, Any]]:
@@ -357,6 +400,209 @@ def _anthropic_usage_inventory() -> Optional[dict[str, Any]]:
     def fetch(token: str) -> Any:
         return fetch_account_usage("anthropic", **{"api_key": token})
     return _anthropic_usage_from(entries, refresh, fetch, plugin_row_is_expiring)
+
+
+def _read_oauth_results(entries: list[Any], refresh: Any, fetch: Any, is_expiring: Any) -> list[tuple[Any, Any]]:
+    """Refresh an expiring OAuth row through the caller's locked rotation, then fetch.
+    API-key rows are skipped. A failed row is dropped, never turned into a full gauge."""
+    results: list[tuple[Any, Any]] = []
+    for entry in entries:
+        if getattr(entry, "auth_type", None) != "oauth":
+            continue
+        token = (getattr(entry, "access_token", None) or "").strip()
+        if not token:
+            continue
+        try:
+            if is_expiring(entry):
+                refreshed = refresh(entry)
+                if refreshed is None:
+                    continue
+                entry = refreshed
+                token = (getattr(entry, "access_token", None) or "").strip()
+                if not token:
+                    continue
+            results.append((entry, fetch(token)))
+        except Exception:
+            log.warning("quota: oauth usage read failed", exc_info=True)
+    return results
+
+
+def _pack_subscription_report(slug: str, accounts: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    if not accounts:
+        return None
+    inventory: dict[str, Any] = {"slug": slug, "name": _provider_name(slug), "authenticated": True}
+    plans = [account["plan"] for account in accounts if account.get("plan")]
+    if plans and len(set(plans)) == 1:
+        inventory["plan_usage"] = {"plan": plans[0]}
+    if len(accounts) == 1:
+        account = accounts[0]
+        if account["windows"]:
+            inventory["usage"] = {"windows": account["windows"]}
+        elif account.get("omitted"):
+            inventory["reasonCode"] = "usage_omitted"
+    else:
+        wired = []
+        for account in accounts:
+            if account["windows"]:
+                wired.append({"label": account["label"], "state": "ok", "windows": account["windows"]})
+            elif account.get("omitted"):
+                wired.append({"label": account["label"], "state": "omitted", "windows": []})
+        if wired:
+            inventory["usage"] = {"accounts": wired}
+    providers = []
+    labeled = len([account for account in accounts if account["balances"]]) > 1
+    for account in accounts:
+        if not account["balances"]:
+            continue
+        providers.append({
+            "slug": slug,
+            "name": account["label"] if labeled else _provider_name(slug),
+            "status": "ok",
+            "balances": account["balances"],
+        })
+    if "usage" not in inventory and "reasonCode" not in inventory and not providers:
+        return None
+    return {"inventory": inventory, "providers": providers}
+
+
+def _xai_usage_from(entries: list[Any], refresh: Any, fetch: Any, is_expiring: Any) -> Optional[dict[str, Any]]:
+    accounts: list[dict[str, Any]] = []
+    for entry, payload in _read_oauth_results(entries, refresh, fetch, is_expiring):
+        parsed = _parse_xai_billing(payload)
+        if not parsed:
+            continue
+        if not parsed["windows"] and not parsed["balances"] and parsed.get("messageCode") != "usage_omitted":
+            continue
+        accounts.append({
+            "label": getattr(entry, "label", None) or "SuperGrok",
+            "windows": parsed["windows"],
+            "balances": parsed["balances"],
+            "plan": parsed.get("plan"),
+            "omitted": parsed.get("messageCode") == "usage_omitted",
+        })
+    return _pack_subscription_report("xai-oauth", accounts)
+
+
+def _codex_credit_balances(snapshot: Any) -> list[dict[str, Any]]:
+    raw = getattr(snapshot, "raw", None)
+    credits = raw.get("credits") if isinstance(raw, dict) else None
+    if not isinstance(credits, dict) or not credits.get("has_credits") or credits.get("unlimited"):
+        return []
+    remaining = _finite(credits.get("balance"))
+    if remaining is None:
+        return []
+    return [{"remaining": remaining, "currency": "USD", "scope": "account", "label": "Credit balance"}]
+
+
+def _codex_usage_from(entries: list[Any], refresh: Any, fetch: Any, is_expiring: Any) -> Optional[dict[str, Any]]:
+    accounts: list[dict[str, Any]] = []
+    for entry, snapshot in _read_oauth_results(entries, refresh, fetch, is_expiring):
+        if snapshot is None:
+            continue
+        windows = _usage_wire_windows(snapshot)
+        balances = _codex_credit_balances(snapshot)
+        plan = getattr(snapshot, "plan", None)
+        if not windows and not balances:
+            continue
+        accounts.append({
+            "label": getattr(entry, "label", None) or "Codex",
+            "windows": windows,
+            "balances": balances,
+            "plan": plan.strip() if isinstance(plan, str) and plan.strip() else None,
+            "omitted": False,
+        })
+    return _pack_subscription_report("openai-codex", accounts)
+
+
+_XAI_BILLING_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits"
+
+
+def _fetch_xai_billing(token: str) -> Any:
+    response = httpx.get(
+        _XAI_BILLING_URL,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+            "x-grok-client-mode": "cli",
+            "x-grok-client-version": "1.0.4",
+        },
+        timeout=_REQUEST_TIMEOUT_SECONDS,
+    )
+    if response.status_code != 200:
+        raise _BalanceFetchError(_classify_status(response.status_code))
+    try:
+        return response.json()
+    except ValueError:
+        raise _BalanceFetchError("fetch_failed")
+
+
+def _xai_entry_is_expiring(entry: Any) -> bool:
+    try:
+        from agent.credential_pool_plugin import plugin_row_is_expiring
+        if plugin_row_is_expiring(entry):
+            return True
+    except Exception:
+        pass
+    token = getattr(entry, "access_token", None) or ""
+    try:
+        from hermes_cli.auth_xai import _xai_access_token_is_expiring, _xai_proactive_refresh_skew_seconds
+        return _xai_access_token_is_expiring(token, _xai_proactive_refresh_skew_seconds(token))
+    except Exception:
+        return False
+
+
+def _xai_usage_inventory() -> Optional[dict[str, Any]]:
+    try:
+        from agent.credential_pool import load_pool
+    except Exception:
+        return None
+    try:
+        pool = load_pool("xai-oauth")
+        entries, _pending = pool._available_entries(clear_expired=False, refresh=False)
+    except Exception:
+        log.debug("quota: xai pool unreadable", exc_info=True)
+        return None
+
+    def refresh(entry: Any) -> Any:
+        return pool.try_refresh_matching(credential_id=entry.id)
+
+    return _xai_usage_from(entries, refresh, _fetch_xai_billing, _xai_entry_is_expiring)
+
+
+def _codex_usage_inventory() -> Optional[dict[str, Any]]:
+    try:
+        from agent.credential_pool import load_pool
+        from agent.credential_pool_plugin import plugin_row_is_expiring
+        from agent.account_usage import fetch_account_usage
+    except Exception:
+        return None
+    try:
+        pool = load_pool("openai-codex")
+        entries, _pending = pool._available_entries(clear_expired=False, refresh=False)
+    except Exception:
+        log.debug("quota: codex pool unreadable", exc_info=True)
+        return None
+
+    def refresh(entry: Any) -> Any:
+        return pool.try_refresh_matching(credential_id=entry.id)
+
+    def fetch(token: str) -> Any:
+        return fetch_account_usage("openai-codex", api_key=token)
+
+    return _codex_usage_from(entries, refresh, fetch, plugin_row_is_expiring)
+
+
+def _attach_subscription_usage(inventory: list[dict[str, Any]], records: list[dict[str, Any]]) -> None:
+    anthropic = _anthropic_usage_inventory()
+    if anthropic is not None:
+        inventory.append(anthropic)
+    for report_fn in (_codex_usage_inventory, _xai_usage_inventory):
+        report = report_fn()
+        if not report:
+            continue
+        if report.get("inventory"):
+            inventory.append(report["inventory"])
+        records.extend(report.get("providers") or [])
 
 
 @router.get("/credits")

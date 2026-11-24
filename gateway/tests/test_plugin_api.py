@@ -479,5 +479,54 @@ class CodexUsageTests(unittest.TestCase):
         self.assertEqual(records[0]["balances"][0]["remaining"], 4.5)
 
 
+class CredentialAliasDedupeTests(unittest.TestCase):
+    """One configured key must not render as several providers via alias slugs."""
+
+    def setUp(self):
+        import hermes_cli.auth as _auth
+        import hermes_cli.config as _cfg
+        self._auth, self._cfg = _auth, _cfg
+        self._pool = _auth.read_credential_pool
+        self._env = _cfg.get_env_value_prefer_dotenv
+
+    def tearDown(self):
+        self._auth.read_credential_pool = self._pool
+        self._cfg.get_env_value_prefer_dotenv = self._env
+
+    def _credentials(self, pool, env):
+        self._auth.read_credential_pool = lambda provider_id=None: pool
+        self._cfg.get_env_value_prefer_dotenv = lambda name: env.get(name, "")
+        return api._api_key_credentials()
+
+    def test_registry_alias_slugs_collapse_to_one_provider_per_endpoint(self):
+        creds = self._credentials({}, {"ALIBABA_TOKEN_PLAN_API_KEY": "sk-token"})
+        slugs = [c["slug"] for c in creds]
+        self.assertIn("alibaba-token-plan", slugs)
+        self.assertNotIn("dashscope-token-plan", slugs)
+        self.assertNotIn("dashscope-token-plan-cn", slugs)
+        # The China endpoint is a distinct surface and keeps its own row.
+        self.assertIn("alibaba-token-plan-cn", slugs)
+        self.assertEqual(len(slugs), 2)
+
+    def test_pool_entry_wins_over_registry_alias_for_the_same_surface(self):
+        pool = {"alibaba-token-plan": [{"access_token": "sk-token", "auth_type": "api_key", "label": "tok"}]}
+        creds = self._credentials(pool, {"ALIBABA_TOKEN_PLAN_API_KEY": "sk-token"})
+        slugs = [c["slug"] for c in creds]
+        self.assertEqual(slugs.count("alibaba-token-plan"), 1)
+        self.assertNotIn("dashscope-token-plan", slugs)
+
+    def test_distinct_endpoints_sharing_a_key_stay_separate(self):
+        from hermes_cli.auth import PROVIDER_REGISTRY
+        creds = self._credentials({}, {"DASHSCOPE_API_KEY": "sk-dash", "ALIBABA_CODING_PLAN_API_KEY": "sk-coding"})
+        # intl+china DashScope and intl+china Coding Plan: four surfaces, once each.
+        surfaces = []
+        for c in creds:
+            pc = PROVIDER_REGISTRY[c["slug"]]
+            url = getattr(pc, "base_url", "") or getattr(pc, "inference_base_url", "")
+            surfaces.append((url, tuple(getattr(pc, "api_key_env_vars", ()))))
+        self.assertEqual(len(surfaces), 4)
+        self.assertEqual(len(set(surfaces)), 4)
+
+
 if __name__ == "__main__":
     unittest.main()

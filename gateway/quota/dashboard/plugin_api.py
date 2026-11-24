@@ -92,17 +92,36 @@ def _api_key_credentials() -> list[dict[str, str]]:
     """Every usable API-key credential in the active profile, without exposing
     the key material outside this module. Pool entries win; registry env vars
     cover providers whose keys live only in ``.env``."""
-    from hermes_cli.auth import read_credential_pool
+    from hermes_cli.auth import PROVIDER_REGISTRY, read_credential_pool
     from hermes_cli.config import get_env_value_prefer_dotenv
 
     credentials: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
+    # Registry alias slugs (dashscope-token-plan, alibaba-cn, ...) share one
+    # endpoint + key envs with their canonical provider; list each surface once
+    # so a single configured key never renders as several duplicate rows.
+    surfaces: dict[tuple[str, tuple[str, ...]], str] = {}
+
+    def surface(slug: str):
+        pconfig = PROVIDER_REGISTRY.get(slug)
+        if pconfig is None:
+            return None
+        url = str(getattr(pconfig, "base_url", "") or getattr(pconfig, "inference_base_url", "") or "")
+        url = url.strip().rstrip("/").lower()
+        if not url:
+            return None
+        return url, tuple(getattr(pconfig, "api_key_env_vars", ()) or ())
 
     def add(slug: str, label: str, key: str) -> None:
         key = (key or "").strip()
         if not key or (slug, key) in seen:
             return
+        ident = surface(slug)
+        if ident is not None and ident in surfaces:
+            return
         seen.add((slug, key))
+        if ident is not None:
+            surfaces[ident] = slug
         credentials.append({"slug": slug, "label": label or slug, "key": key})
 
     try:

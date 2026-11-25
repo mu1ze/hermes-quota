@@ -184,7 +184,7 @@ export default {
         row.append(el('span','quota-muted',`${balance.accountLabel ? `${balance.accountLabel} · ` : ''}${label}`),el('span','quota-number',`${new Intl.NumberFormat(undefined,{minimumFractionDigits:2,maximumFractionDigits:6}).format(balance.remaining)} ${balance.currency}`));
         container.append(row);count++;
       }
-      const messages={permission_required:'Account balance requires provider billing permission',unsupported:'No balance API available for this provider',fetch_failed:'Balance temporarily unavailable',not_reported:'Balance not reported by this provider'};
+      const messages={permission_required:'Account balance requires provider billing permission',unsupported:'No balance API available for this provider',fetch_failed:'Balance temporarily unavailable',not_reported:'Balance not reported by this provider',console_signin_required:'Remaining quota needs a Model Studio console sign-in (bl auth login --console)'};
       const reason=record.messageCode || (record.status==='unsupported' ? 'unsupported' : record.status==='ok' ? 'not_reported' : 'fetch_failed');
       if (!quiet && (!count || record.status!=='ok' || record.messageCode)) note(container,messages[reason] || messages.fetch_failed,true);
     }
@@ -293,14 +293,15 @@ export default {
         const block=providerSection(p.name || p.slug,`provider:${providerKey(p)}`);
         const billingRows=p.billing ? addNousBilling(block,p.billing) : 0;
         const credits=creditsBySlug.get(providerKey(p));
+        const usageKnown=!!(p.usage?.windows?.length||p.usage?.accounts?.length||p.plan_usage?.gauges?.length);
         if (credits) {
           credits.forEach((record,i)=>{
-            if (credits.length===1) {addCredits(block,record,!!p.spend?.length);return;}
+            if (credits.length===1) {addCredits(block,record,!!p.spend?.length||usageKnown);return;}
             const account=el('div','quota-account');
             const label=record.name || `API account ${i+1}`;
             account.dataset.quotaDetailOwner=label;account.dataset.quotaDetailKey=`${block.dataset.quotaDetailKey}:key:${i}`;
             account.append(el('div','quota-muted',label));
-            addCredits(account,record,!!p.spend?.length);block.append(account);
+            addCredits(account,record,!!p.spend?.length||usageKnown);block.append(account);
           });
           shownCredits.add(providerKey(p));
         }
@@ -327,7 +328,7 @@ export default {
           if (p.reasonCode === 'usage_omitted') {
             note(block,'Included usage not reported by this provider',true);
           } else if (!credits && !billingRows && !spendRows) {
-            const reason={credential_missing:'Configured · sign-in or API key unavailable',credentials_unavailable:'Configured · sign-in or API key unavailable',permission_required:'Usage requires provider billing permission',fetch_failed:'Provider usage fetch failed · retry later'};
+            const reason={credential_missing:'Configured · sign-in or API key unavailable',credentials_unavailable:'Configured · sign-in or API key unavailable',permission_required:'Usage requires provider billing permission',fetch_failed:'Provider usage fetch failed · retry later',console_signin_required:'Remaining quota needs a Model Studio console sign-in (bl auth login --console)'};
             note(block,reason[p.reasonCode] || 'Usage not available from this provider',true);
           }
         }

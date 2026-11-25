@@ -11,6 +11,7 @@ import importlib.util
 import json
 import sys
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -526,6 +527,123 @@ class CredentialAliasDedupeTests(unittest.TestCase):
             surfaces.append((url, tuple(getattr(pc, "api_key_env_vars", ()))))
         self.assertEqual(len(surfaces), 4)
         self.assertEqual(len(set(surfaces)), 4)
+
+
+class TokenPlanQuotaTests(unittest.TestCase):
+    """Token Plan remaining quota comes from the Bailian console gateway, never the API key."""
+
+    def test_parse_unwraps_console_envelope_and_maps_the_month_window(self):
+        reset_ms = 1790920800000
+        payload = {"data": {"DataV2": {"data": {"data": {
+            "per1MonthPercentage": 37.5, "per1MonthResetTime": reset_ms,
+        }}}}}
+        windows = api._parse_token_plan_usage(payload)
+        self.assertEqual(len(windows), 1)
+        self.assertEqual(windows[0]["used_percent"], 37.5)
+        self.assertEqual(windows[0]["scope"], "account")
+        self.assertEqual(
+            windows[0]["resets_at"],
+            datetime.fromtimestamp(reset_ms / 1000, tz=timezone.utc).isoformat(),
+        )
+
+    def test_parse_epoch_zero_reset_is_unset_not_1970(self):
+        windows = api._parse_token_plan_usage({"per1MonthPercentage": 10, "per1MonthResetTime": 0})
+        self.assertEqual(windows[0]["resets_at"], None)
+
+    def test_parse_without_percentage_fields_returns_none(self):
+        self.assertIsNone(api._parse_token_plan_usage({"data": {"code": "200"}}))
+        self.assertIsNone(api._parse_token_plan_usage(None))
+
+    def test_parse_keeps_every_reported_window(self):
+        windows = api._parse_token_plan_usage({
+            "per5HourPercentage": 10, "per5HourResetTime": 1790920800000,
+            "per1WeekPercentage": 20,
+        })
+        self.assertEqual(len(windows), 2)
+        self.assertEqual([w["used_percent"] for w in windows], [10, 20])
+
+    def test_console_credential_discovery_reads_the_bailian_cli_store(self):
+        import json as _json
+        import os as _os
+        import tempfile as _tempfile
+        with _tempfile.TemporaryDirectory() as tmp:
+            old = _os.environ.get("BAILIAN_CONFIG_DIR")
+            _os.environ["BAILIAN_CONFIG_DIR"] = tmp
+            try:
+                self.assertIsNone(api._bailian_console_credential())
+                with open(_os.path.join(tmp, "config.json"), "w", encoding="utf-8") as fh:
+                    _json.dump({"access_token": "console-token", "console_region": "ap-southeast-1",
+                                "console_site": "international"}, fh)
+                cred = api._bailian_console_credential()
+                self.assertEqual(cred["token"], "console-token")
+                self.assertEqual(cred["site"], "international")
+            finally:
+                if old is None:
+                    _os.environ.pop("BAILIAN_CONFIG_DIR", None)
+                else:
+                    _os.environ["BAILIAN_CONFIG_DIR"] = old
+
+    def test_without_console_credential_the_state_is_signin_required(self):
+        report = api._token_plan_usage_from(None, lambda *a: {})
+        self.assertEqual(report["windows"], [])
+        self.assertEqual(report["messageCode"], "console_signin_required")
+
+    def test_with_credential_the_gateway_gets_the_usage_api_and_bearer_token(self):
+        seen = {}
+
+        def fetch(url, form, token):
+            seen.update(url=url, form=form, token=token)
+            return {"data": {"DataV2": {"data": {"data": {"per1MonthPercentage": 40}}}}}
+
+        report = api._token_plan_usage_from(
+            {"token": "console-token", "region": "ap-southeast-1", "site": "international"}, fetch)
+        self.assertIn("IntlBroadScopeAspnGateway", seen["url"])
+        self.assertIn("tokenplan", seen["url"])
+        self.assertEqual(seen["token"], "console-token")
+        self.assertEqual(seen["form"]["region"], "ap-southeast-1")
+        self.assertEqual(report["messageCode"], None)
+        self.assertEqual(report["windows"][0]["used_percent"], 40)
+
+    def test_notlogined_envelope_maps_back_to_signin_required(self):
+        report = api._token_plan_usage_from(
+            {"token": "expired", "region": "", "site": "international"},
+            lambda *a: {"code": "200", "data": {"success": False, "errorCode": "BailianGateway.Login.NotLogined"}})
+        self.assertEqual(report["messageCode"], "console_signin_required")
+
+    def _attach(self, sync):
+        originals = (api._anthropic_usage_inventory, api._codex_usage_inventory,
+                     api._xai_usage_inventory, getattr(api, "_token_plan_usage_sync", None))
+        api._anthropic_usage_inventory = lambda: None
+        api._codex_usage_inventory = lambda: None
+        api._xai_usage_inventory = lambda: None
+        api._token_plan_usage_sync = sync
+        inventory = [{"slug": "alibaba-token-plan", "name": "Alibaba Cloud (Token Plan)", "authenticated": True}]
+        records = [{"slug": "alibaba-token-plan", "name": "Alibaba Cloud (Token Plan)",
+                    "balances": [], "status": "unsupported", "messageCode": "unsupported"}]
+        try:
+            api._attach_subscription_usage(inventory, records)
+        finally:
+            (api._anthropic_usage_inventory, api._codex_usage_inventory,
+             api._xai_usage_inventory) = originals[:3]
+            if originals[3] is None:
+                delattr(api, "_token_plan_usage_sync")
+            else:
+                api._token_plan_usage_sync = originals[3]
+        return inventory, records
+
+    def test_attach_updates_the_existing_row_instead_of_adding_a_duplicate(self):
+        inventory, records = self._attach(lambda slug: {"windows": [], "messageCode": "console_signin_required"})
+        self.assertEqual(len(inventory), 1)
+        self.assertEqual(inventory[0]["reasonCode"], "console_signin_required")
+        self.assertEqual(records[0]["messageCode"], "console_signin_required")
+
+    def test_attach_wires_windows_and_clears_the_unsupported_message(self):
+        windows = [{"label": "Monthly quota", "used_percent": 37.5, "resets_at": None, "scope": "account"}]
+        inventory, records = self._attach(lambda slug: {"windows": windows, "messageCode": None})
+        self.assertEqual(len(inventory), 1)
+        self.assertEqual(inventory[0]["usage"]["windows"], windows)
+        self.assertEqual(records[0]["status"], "ok")
+        self.assertNotIn("messageCode", records[0])
 
 
 if __name__ == "__main__":

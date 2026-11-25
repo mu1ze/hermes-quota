@@ -30,11 +30,15 @@ Rules honored from the frontend README:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
+import os
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter
@@ -611,6 +615,138 @@ def _codex_usage_inventory() -> Optional[dict[str, Any]]:
     return _codex_usage_from(entries, refresh, fetch, plugin_row_is_expiring)
 
 
+# --- Alibaba Cloud Token Plan -------------------------------------------------
+# The sk-sp- inference key cannot read remaining credits: Alibaba exposes them
+# only through the Bailian console gateway (a browser sign-in session, stored
+# by `bl auth login --console` in ~/.bailian/config.json) or the AK/SK-signed
+# OpenAPI. Reuse the CLI console credential when present; otherwise report an
+# actionable sign-in state instead of a silent "unsupported".
+_TOKEN_PLAN_USAGE_API = "zeldaHttp.apikeyMgr." + "/tokenplan/personal/api/v2/usage"
+_TOKEN_PLAN_SLUGS = ("alibaba-token-plan", "alibaba-token-plan-cn")
+_CONSOLE_GATEWAYS = {
+    "international": ("https://bailian-singapore-cs.alibabacloud.com", "IntlBroadScopeAspnGateway"),
+    "domestic": ("https://modelstudio-cs.console.aliyun.com", "BroadScopeAspnGateway"),
+}
+_WINDOW_ADJECTIVES = {"Hour": "Hourly", "Day": "Daily", "Week": "Weekly", "Month": "Monthly"}
+_WINDOW_ORDER = {"Hour": 0, "Day": 1, "Week": 2, "Month": 3}
+
+
+def _token_plan_window_key(key: str) -> Optional[tuple[int, str, str]]:
+    """Split ``per<N><Unit><Percentage|ResetTime>`` without regex escapes."""
+    if not key.startswith("per"):
+        return None
+    for kind in ("Percentage", "ResetTime"):
+        if not key.endswith(kind):
+            continue
+        middle = key[3:-len(kind)]
+        for unit in ("Hour", "Day", "Week", "Month"):
+            if middle.endswith(unit) and middle[:-len(unit)].isdigit():
+                return int(middle[:-len(unit)]), unit, kind
+    return None
+
+
+def _bailian_console_credential() -> Optional[dict[str, str]]:
+    directory = os.environ.get("BAILIAN_CONFIG_DIR") or str(Path.home() / ".bailian")
+    try:
+        data = json.loads((Path(directory) / "config.json").read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    token = data.get("access_token")
+    if not isinstance(token, str) or not token.strip():
+        return None
+    return {
+        "token": token.strip(),
+        "region": str(data.get("console_region") or ""),
+        "site": str(data.get("console_site") or ""),
+    }
+
+
+def _parse_token_plan_usage(payload: Any) -> Optional[list[dict[str, Any]]]:
+    # The console gateway nests the business payload several envelopes deep
+    # (data.DataV2.data.data); locate the quota fields instead of pinning depth.
+    queue = [payload]
+    seen: set[int] = set()
+    target: Optional[dict[str, Any]] = None
+    while queue and len(seen) < 200:
+        node = queue.pop(0)
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, dict):
+            if any(k.endswith("Percentage") and _token_plan_window_key(k) for k in node):
+                target = node
+                break
+            queue.extend(v for v in node.values() if isinstance(v, (dict, list)))
+        elif isinstance(node, list):
+            queue.extend(v for v in node if isinstance(v, (dict, list)))
+    if target is None:
+        return None
+    groups: dict[tuple[int, str], dict[str, Any]] = {}
+    for key, value in target.items():
+        parsed = _token_plan_window_key(key)
+        if parsed:
+            count, unit, kind = parsed
+            groups.setdefault((count, unit), {})[kind] = value
+    windows: list[dict[str, Any]] = []
+    for (count, unit), fields in sorted(groups.items(), key=lambda kv: (_WINDOW_ORDER[kv[0][1]], kv[0][0])):
+        used = _finite(fields.get("Percentage"))
+        if used is None:
+            continue
+        reset = _finite(fields.get("ResetTime"))
+        resets_at = None
+        if reset is not None and reset > 0 and abs(reset) < 8640000000000000:
+            resets_at = datetime.fromtimestamp(reset / 1000, tz=timezone.utc).isoformat()
+        adjective = _WINDOW_ADJECTIVES[unit]
+        label = f"{adjective} quota" if count == 1 else f"{count}-{unit.lower()} quota"
+        windows.append({"label": label, "used_percent": used, "resets_at": resets_at, "scope": "account"})
+    return windows or None
+
+
+def _token_plan_usage_from(credential: Optional[dict[str, str]], fetch: Any) -> dict[str, Any]:
+    if not credential:
+        return {"windows": [], "messageCode": "console_signin_required"}
+    host, action = _CONSOLE_GATEWAYS.get(
+        credential.get("site") or "international", _CONSOLE_GATEWAYS["international"])
+    region = credential.get("region") or (
+        "cn-beijing" if credential.get("site") == "domestic" else "ap-southeast-1")
+    params = json.dumps({"Api": _TOKEN_PLAN_USAGE_API, "V": "1.0", "Data": {
+        "cornerstoneParam": {"protocol": "V2", "console": "ONE_CONSOLE", "productCode": "p_efm",
+                             "switchUserType": 3, "consoleSite": "BAILIAN_ALIYUN"}}})
+    url = f"{host}/cli/api.json?action={action}&product=sfm_bailian&api={quote(_TOKEN_PLAN_USAGE_API, safe='')}"
+    try:
+        payload = fetch(url, {"params": params, "region": region}, credential["token"])
+    except Exception:
+        log.warning("quota: token plan usage fetch failed", exc_info=True)
+        return {"windows": [], "messageCode": "fetch_failed"}
+    windows = _parse_token_plan_usage(payload)
+    if windows is not None:
+        return {"windows": windows, "messageCode": None}
+    code = "console_signin_required" if "NotLogined" in json.dumps(payload, default=str) else "fetch_failed"
+    return {"windows": [], "messageCode": code}
+
+
+def _token_plan_usage_sync(slug: str) -> dict[str, Any]:
+    credential = _bailian_console_credential()
+    if credential is not None:
+        credential["site"] = "domestic" if slug.endswith("-cn") else "international"
+        if not credential.get("region"):
+            credential["region"] = "cn-beijing" if credential["site"] == "domestic" else "ap-southeast-1"
+
+    def fetch(url: str, form: dict[str, str], token: str) -> Any:
+        with httpx.Client(timeout=_REQUEST_TIMEOUT_SECONDS) as client:
+            response = client.post(url, data=form, headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Accept": "*/*",
+            })
+            response.raise_for_status()
+            return response.json()
+
+    return _token_plan_usage_from(credential, fetch)
+
+
 def _attach_subscription_usage(inventory: list[dict[str, Any]], records: list[dict[str, Any]]) -> None:
     anthropic = _anthropic_usage_inventory()
     if anthropic is not None:
@@ -622,6 +758,29 @@ def _attach_subscription_usage(inventory: list[dict[str, Any]], records: list[di
         if report.get("inventory"):
             inventory.append(report["inventory"])
         records.extend(report.get("providers") or [])
+    # Token Plan rows already exist as API-key records; enrich them in place so
+    # the console-gateway quota never spawns a second row for the same key.
+    for slug in _TOKEN_PLAN_SLUGS:
+        if not any(r["slug"] == slug for r in records):
+            continue
+        report = _token_plan_usage_sync(slug)
+        entry = next((i for i in inventory if i.get("slug") == slug), None)
+        if entry is None:
+            entry = {"slug": slug, "name": _provider_name(slug), "authenticated": True}
+            inventory.append(entry)
+        if report["windows"]:
+            entry["usage"] = {"windows": report["windows"]}
+            entry.pop("reasonCode", None)
+        else:
+            entry["reasonCode"] = report["messageCode"]
+        for record in records:
+            if record["slug"] != slug:
+                continue
+            if report["windows"]:
+                record["status"] = "ok"
+                record.pop("messageCode", None)
+            else:
+                record["messageCode"] = report["messageCode"]
 
 
 @router.get("/credits")

@@ -228,3 +228,21 @@ test('sidebar button opens quota popover with remaining usage, not spent usage',
     document.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));assert.equal(document.querySelector('[data-quota-popover]'),null);
   } finally {h.cleanup();}
 });
+test('Token Plan quota windows render remaining percent without an empty-balance note', async () => {
+  const h=await setup({providers:[{slug:'alibaba-token-plan',name:'Alibaba Cloud (Token Plan)',authenticated:true,usage:{windows:[{label:'Monthly quota',used_percent:37.5,resets_at:'2099-01-01T00:00:00Z'}]}}]},null,{providers:[{slug:'alibaba-token-plan',name:'Alibaba Cloud (Token Plan)',status:'ok',balances:[]}]});
+  try {
+    document.querySelector('[data-quota-trigger]').click();await h.tick();
+    const p=document.querySelector('[data-quota-popover]');
+    assert.match(p.textContent,/63% left/);assert.match(p.textContent,/Monthly quota/);
+    assert.doesNotMatch(p.textContent,/Balance not reported|No balance API/);
+  } finally {h.cleanup();}
+});
+test('Token Plan without a console session explains the sign-in instead of a generic unsupported note', async () => {
+  const h=await setup({providers:[{slug:'alibaba-token-plan',name:'Alibaba Cloud (Token Plan)',authenticated:true}]},null,{providers:[{slug:'alibaba-token-plan',name:'Alibaba Cloud (Token Plan)',status:'unsupported',messageCode:'console_signin_required',balances:[]}]});
+  try {
+    document.querySelector('[data-quota-trigger]').click();await h.tick();
+    const p=document.querySelector('[data-quota-popover]');
+    assert.match(p.textContent,/console sign-in/i);assert.match(p.textContent,/bl auth login --console/);
+    assert.doesNotMatch(p.textContent,/No balance API available/);
+  } finally {h.cleanup();}
+});

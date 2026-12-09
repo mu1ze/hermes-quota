@@ -14,6 +14,8 @@ Click **Quota** in the sidebar to open the lightweight anchored popover. Escape 
 
 Uses the supported `model.options` gateway RPC with `explicit_only: true`, `include_unconfigured: false`, `refresh: false`. It does not read auth files or copy tokens into the renderer. Shows connected providers for the current gateway profile, separate pooled accounts, provider-reported remaining percentages, reset times, and Nous plan gauges. No quota is inferred from session token totals. Unknown or expired allowances never become a fabricated full gauge.
 
+Provider sections follow the model picker: a provider hidden or switched off in **Edit Models** (including an emptied picker) keeps no quota section, credit row, or Antigravity section. The picker's visibility set is desktop-local curation, read from the app's own stored `hermes.desktop.visible-models` value each time the popover draws; it is not a gateway setting.
+
 The gateway warms subscription usage asynchronously and throttles provider reads for approximately two minutes. The plugin rereads once after opening (3.5 seconds); it does not poll when closed. Refresh rereads the gateway cache, not force-refreshing credentials or catalogs. Providers without an exposed quota endpoint are labeled unavailable.
 
 ## Opening speed

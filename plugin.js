@@ -236,6 +236,29 @@ export default {
       return count;
     }
     const providerKey = p => p.slug === 'venice-ai' ? 'venice' : p.slug;
+    // The model picker's hide/disable switches are desktop-local curation
+    // (localStorage), not part of any gateway payload. Quota mirrors them so a
+    // provider hidden from the picker never keeps a quota section alive.
+    function pickerProviderKey(slug) {
+      switch (slug) {
+        case 'antigravity-agy': return 'antigravity';
+        case 'dashscope-token-plan': return 'alibaba-token-plan';
+        case 'dashscope-token-plan-cn': return 'alibaba-token-plan-cn';
+        default: return providerKey({slug});
+      }
+    }
+    function pickerVisibility() {
+      try {
+        const raw = window.localStorage?.getItem('hermes.desktop.visible-models');
+        if (raw == null) return null; // Never curated: the picker shows its defaults for every provider.
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed) || !parsed.every(k => typeof k === 'string')) return null;
+        // A `provider::` sentinel records that the provider was switched off.
+        return {all:!parsed.length, hidden:new Set(parsed.filter(k => k.endsWith('::')).map(k => pickerProviderKey(k.slice(0, -2))))};
+      } catch {
+        return null;
+      }
+    }
     function providerSection(name,key) {
       const block=el('section','quota-provider');
       block.dataset.quotaDetailOwner=name;block.dataset.quotaDetailKey=key;
@@ -280,16 +303,19 @@ export default {
       panel.replaceChildren();panel.dataset.quotaSource=payload?.version===2 ? 'snapshot-v2' : 'legacy';
       panel.setAttribute('aria-busy',String(updating));
       const gateway=header(updating);panel.append(gateway);
-      const providers = (payload?.providers || []).filter(p => (p.authenticated !== false || p.configured) && !['local','virtual'].includes(p.auth_type));
-      const creditRows=(Array.isArray(payload.credits?.providers) ? payload.credits.providers : []).filter(r=>typeof r.slug==='string' && r.slug && !((!Array.isArray(r.profiles) || !r.profiles.length) && payload.providers.some(p=>providerKey(p)===providerKey(r) && p.authenticated===false)));
+      const picker=pickerVisibility();
+      const pickerAllows=slug=>!picker || (!picker.all && !picker.hidden.has(pickerProviderKey(slug)));
+      const antigravity=pickerAllows('antigravity') ? payload.antigravity : null;
+      const providers = (payload?.providers || []).filter(p => (p.authenticated !== false || p.configured) && !['local','virtual'].includes(p.auth_type) && pickerAllows(p.slug));
+      const creditRows=(Array.isArray(payload.credits?.providers) ? payload.credits.providers : []).filter(r=>typeof r.slug==='string' && r.slug && pickerAllows(r.slug) && !((!Array.isArray(r.profiles) || !r.profiles.length) && payload.providers.some(p=>providerKey(p)===providerKey(r) && p.authenticated===false)));
       const allBots=creditRows.some(r=>Array.isArray(r.profiles)) || providers.some(p=>Array.isArray(p.profiles));
       note(gateway,`${host.activeConnectionId?.() || 'local'} · ${allBots ? 'all bots · ' : ''}profile: ${host.state.profile.get() || 'default'}`);
       const creditsBySlug=new Map();
       for (const r of creditRows) {if (!creditsBySlug.has(providerKey(r))) creditsBySlug.set(providerKey(r),[]);creditsBySlug.get(providerKey(r)).push(r);}
       const shownCredits=new Set();
-      if (!updating && !providers.length && !payload.antigravity && !creditRows.length) panel.append(el('div','quota-note','No connected providers found.'));
+      if (!updating && !providers.length && !antigravity && !creditRows.length) panel.append(el('div','quota-note',picker?.all || picker?.hidden.size ? 'No visible providers found.' : 'No connected providers found.'));
       for (const p of providers) {
-        if (payload.antigravity && /antigravity/i.test(`${p.slug} ${p.name}`)) continue;
+        if (antigravity && /antigravity/i.test(`${p.slug} ${p.name}`)) continue;
         const block=providerSection(p.name || p.slug,`provider:${providerKey(p)}`);
         const billingRows=p.billing ? addNousBilling(block,p.billing) : 0;
         const credits=creditsBySlug.get(providerKey(p));
@@ -338,7 +364,7 @@ export default {
         if (shownCredits.has(providerKey(r))) return;
         const block=providerSection(r.name || r.slug,`credits:${providerKey(r)}:${i}`);addCredits(block,r);panel.append(block);
       });
-      drawAntigravity(payload.antigravity);
+      drawAntigravity(antigravity);
       if (!payload.credits && !payload.creditsPending) note(gateway,'API-key balances unavailable · check the gateway quota backend',true);
       const checked=new Date(payload.credits?.fetchedAt);
       if (payload.credits?.fetchedAt && Number.isFinite(checked.getTime())) note(gateway,`Balances checked ${checked.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'})}`);

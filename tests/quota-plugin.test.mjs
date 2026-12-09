@@ -164,6 +164,46 @@ test('Fast snapshot preserves configured providers and spend without inventing A
  h.dom.window.hermesDesktop={api:async()=>({version:2,providers:[{slug:'openrouter',name:'OpenRouter',authenticated:false,status:'configured',reasonCode:'credential_missing',profiles:['default']},{slug:'anthropic',name:'Anthropic',authenticated:true}],credits:{providers:[],spend:[{slug:'anthropic',name:'Anthropic',status:'ok',source:'provider',coverage:'account',amount:12.34,currency:'USD',periodStart:'2099-01-01T00:00:00Z',periodEnd:'2099-01-15T00:00:00Z'}]},antigravity:{status:'unavailable',windows:[]}})};
  try{document.querySelector('[data-quota-trigger]').click();await h.tick();const p=document.querySelector('[data-quota-popover]');assert.match(p.textContent,/OpenRouter/);assert.match(p.textContent,/API key unavailable/);assert.match(p.textContent,/12.34 USD/);assert.match(p.textContent,/Provider-reported/);assert.doesNotMatch(p.textContent,/Antigravity/);assert.equal(h.calls.length,0);}finally{h.cleanup();}
 });
+test('A provider hidden in the model picker keeps no quota section', async () => {
+  const h=await setup({providers:[{slug:'openai-codex',name:'OpenAI Codex',authenticated:true,usage:{windows:[{label:'Session',used_percent:23}]}},{slug:'venice',name:'Venice',authenticated:true}]},null,{providers:[{slug:'venice',name:'Venice',status:'ok',balances:[{label:'Credits',remaining:12.34,currency:'USD',scope:'account'}]}]});
+  h.dom.window.localStorage.setItem('hermes.desktop.visible-models',JSON.stringify(['openai-codex::gpt-5.5','venice::']));
+  try {
+    document.querySelector('[data-quota-trigger]').click();await h.tick();
+    const text=document.querySelector('[data-quota-popover]').textContent;
+    assert.match(text,/77% left/);assert.match(text,/OpenAI Codex/);
+    assert.doesNotMatch(text,/Venice|12.34/);
+  } finally {h.cleanup();}
+});
+test('An emptied model picker hides every provider from quota', async () => {
+  const h=await setup({providers:[{slug:'openai-codex',name:'OpenAI Codex',authenticated:true,usage:{windows:[{label:'Session',used_percent:23}]}}]});
+  h.dom.window.localStorage.setItem('hermes.desktop.visible-models',JSON.stringify([]));
+  try {
+    document.querySelector('[data-quota-trigger]').click();await h.tick();
+    const p=document.querySelector('[data-quota-popover]');
+    assert.doesNotMatch(p.textContent,/OpenAI Codex|77% left/);
+    assert.equal(p.querySelectorAll('.quota-provider').length,0);
+  } finally {h.cleanup();}
+});
+test('Hidden-provider filtering also covers credit-only sections', async () => {
+  const h=await setup({providers:[]},null,{providers:[{slug:'openrouter',name:'OpenRouter',status:'ok',balances:[{label:'Account balance',remaining:5,currency:'USD',scope:'account'}]}]});
+  h.dom.window.localStorage.setItem('hermes.desktop.visible-models',JSON.stringify(['openrouter::']));
+  try {
+    document.querySelector('[data-quota-trigger]').click();await h.tick();
+    const p=document.querySelector('[data-quota-popover]');
+    assert.doesNotMatch(p.textContent,/OpenRouter|5.00/);
+    assert.equal(p.querySelectorAll('[data-quota-balance]').length,0);
+  } finally {h.cleanup();}
+});
+test('Hiding one Token Plan region also hides its credit alias, but not the other region', async () => {
+  const h=await setup({providers:[]},null,{providers:[{slug:'dashscope-token-plan',name:'Alibaba Token Plan International'},{slug:'dashscope-token-plan-cn',name:'Alibaba Token Plan China'}]});
+  h.dom.window.localStorage.setItem('hermes.desktop.visible-models',JSON.stringify(['alibaba-token-plan::']));
+  try {
+    document.querySelector('[data-quota-trigger]').click();await h.tick();
+    const text=document.querySelector('[data-quota-popover]').textContent;
+    assert.doesNotMatch(text,/Alibaba Token Plan International/);
+    assert.match(text,/Alibaba Token Plan China/);
+  } finally {h.cleanup();}
+});
 async function setup(payload, antigravity = null, credits = null, billing = null) {
   const dom = new JSDOM('<body><aside data-tour="sessions-sidebar"><ul><li><button><span data-tour="sidebar-nav-new-session">New session</span></button></li></ul></aside></body>', {url:'https://hermes.local'});
   for (const key of ['window','document','MutationObserver','HTMLElement']) globalThis[key] = dom.window[key];

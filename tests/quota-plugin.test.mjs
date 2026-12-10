@@ -207,7 +207,7 @@ test('Hiding one Token Plan region also hides its credit alias, but not the othe
   } finally {h.cleanup();}
 });
 async function setup(payload, antigravity = null, credits = null, billing = null) {
-  const dom = new JSDOM('<body><nav data-test-rail></nav><main data-test-workspace></main></body>', {url:'https://hermes.local'});
+  const dom = new JSDOM('<body><nav data-test-rail></nav><header><div data-slot="portal-sidebar-head-actions"></div></header><main data-test-workspace></main></body>', {url:'https://hermes.local'});
   for (const key of ['window','document','MutationObserver','HTMLElement']) globalThis[key] = dom.window[key];
   globalThis.requestAnimationFrame = fn => setTimeout(fn, 0);
   globalThis.cancelAnimationFrame = clearTimeout;
@@ -297,6 +297,28 @@ test('Omitted included usage is labeled and never drawn as a full gauge', async 
     assert.doesNotMatch(p.textContent, /100% left|0% left/);
   } finally { h.cleanup(); }
 });
+test('chats-header button sits left of mark-all-read and opens the panel on its left side', async () => {
+  const h=await setup({providers:[{slug:'openai-codex',name:'OpenAI Codex',authenticated:true,usage:{windows:[{label:'5 hour',used_percent:23,resets_at:'2099-01-01T00:00:00Z'}]}}]});
+  try {
+    const head=document.querySelector('[data-slot="portal-sidebar-head-actions"]');
+    const markAll=document.createElement('button');markAll.type='button';markAll.setAttribute('aria-label','Mark all read');head.append(markAll);
+    const quota=head.querySelector('[data-quota-header]');
+    assert.ok(quota,'header button injected');
+    assert.equal(head.firstElementChild,quota,'button is left of mark-all-read');
+    assert.equal(quota.getAttribute('aria-haspopup'),'dialog');
+    quota.click();await h.tick();
+    const panel=document.querySelector('[data-quota-popover]');
+    assert.ok(panel,'popover opens from the header button');
+    assert.match(panel.textContent,/77% left/);
+    assert.equal(panel.style.left,'auto','panel opens leftward from the button');
+    assert.ok(panel.style.right && Number.parseInt(panel.style.right,10)>=0,'panel anchored by its right edge');
+    assert.equal(quota.getAttribute('aria-expanded'),'true');
+    document.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+    assert.equal(document.querySelector('[data-quota-popover]'),null,'Escape closes it');
+    assert.equal(quota.getAttribute('aria-expanded'),'false');
+  } finally {h.cleanup();}
+});
+
 test('SDK nav and palette command open quota page with remaining usage, not spent usage', async () => {
   const h=await setup({providers:[{slug:'openai-codex',name:'OpenAI Codex',authenticated:true,auth_type:'oauth',usage:{windows:[{label:'5 hour',used_percent:23,resets_at:'2099-01-01T00:00:00Z'}]}}]});
   try {

@@ -29,7 +29,7 @@ Unified auto-copying only applies to packages installed locally on the Desktop h
 
 This repository contains the Desktop frontend (`desktop/plugin.js`) and gateway backend (`plugin.yaml`, `dashboard/`) for API-key credit balances, OAuth subscription remaining quota (Anthropic session limits, OpenAI Codex session windows and credit balance, xAI SuperGrok weekly usage and prepaid balance), and Antigravity subscription quota. The built-in model and Nous billing RPCs do not require an additional adapter. Spend reporting still requires a compatible gateway endpoint; that adapter is not included. This plugin is not listed in the Hermes Marketplace.
 
-Open **Quota** from the navigation rail (redesign), sidebar navigation (classic), or the **Show quota and balances** command (`⌘K` / `Ctrl+K`).
+Open **Quota** from the chats header (the gauge button left of **Mark all read** — it opens a quick popover extending left over the sidebar), the navigation rail (redesign), sidebar navigation (classic), the **Show quota and balances** command (`⌘K` / `Ctrl+K`), or the full **Quota** page.
 
 ## Data
 

@@ -8,7 +8,7 @@ export default {
   id: 'quota',
   name: 'Quota',
   register(ctx) {
-    let panel = null, activeRoot = null, disposed = false, sequence = 0, followup = null;
+    let panel = null, popAnchor = null, pagePanel = null, disposed = false, sequence = 0, followup = null;
     const scope = () => `${host.activeConnectionId?.() || 'local'}:${host.state.profile.get() || 'default'}`;
     const el = (tag, className, text) => {
       const node = document.createElement(tag);
@@ -56,6 +56,16 @@ export default {
       /* Use the same elevated surface as native panels, opaque so the underlying
          shell cannot reduce text or gauge contrast. */
       [data-quota-surface]{box-sizing:border-box;width:100%;max-width:460px;padding:16px;border:1px solid var(--ui-stroke-primary,var(--ui-stroke-secondary));border-radius:10px;background:var(--ui-bg-elevated,var(--ui-surface-background,var(--ui-sidebar-surface-background)));color:var(--ui-text-primary);font-family:inherit;font-size:12px;line-height:1.5}
+      /* Header button: first child of the chats header's actions cluster, so it
+         sits left of the Mark-all-read control. Shares the native toggle's
+         class for sizing; own styles cover shells without it. */
+      [data-quota-header]{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--ui-text-secondary);font:inherit;cursor:pointer;-webkit-app-region:no-drag}
+      [data-quota-header]:hover{background:var(--ui-control-hover-background);color:var(--foreground)}
+      [data-quota-header]:focus-visible,.quota-action:focus-visible{outline:2px solid var(--ui-accent);outline-offset:2px}
+      [data-quota-header] .codicon{font-size:15px}
+      /* Quick popover anchored to the header button; its RIGHT edge sits left of
+         the button so it opens over the sidebar, away from the workspace. */
+      [data-quota-popover]{position:fixed;z-index:1000;box-sizing:border-box;width:310px;max-width:calc(100vw - 16px);max-height:calc(100vh - 24px);overflow:auto;padding:14px;border:1px solid var(--ui-stroke-primary,var(--ui-stroke-secondary));border-radius:8px;-webkit-app-region:no-drag}
       .quota-line{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
       .quota-title{font-size:13px;font-weight:600}.quota-muted{color:var(--ui-text-secondary)}
       .quota-action{border:0;background:transparent;color:var(--ui-text-secondary);font:inherit;font-size:11px;padding:2px 4px;cursor:pointer;border-radius:4px}
@@ -91,12 +101,73 @@ export default {
     `;
     document.head.append(style);
 
-    function detachView(container) {
-      if (container && activeRoot !== container) return;
+    function makePanel(id) {
+      const node = el('div', 'quota-surface');
+      node.dataset.quotaSurface = ''; node.id = id;
+      return node;
+    }
+    function closePanel() {
       sequence++;
       followup?.(); followup = null;
       panel?.remove(); panel = null;
-      activeRoot = null;
+    }
+    function position() {
+      if (!panel || !popAnchor) return;
+      const rect = popAnchor.getBoundingClientRect();
+      const width = panel.getBoundingClientRect().width || 310;
+      const height = panel.getBoundingClientRect().height || 100;
+      // Right edge fixed just left of the header button: the panel opens over
+      // the sidebar, on the button's left side.
+      const right = Math.min(window.innerWidth - rect.left + 6, window.innerWidth - width - 8);
+      panel.style.left = 'auto';
+      panel.style.right = `${Math.max(8, right)}px`;
+      panel.style.top = `${Math.max(8, Math.min(rect.top - 4, window.innerHeight - height - 12))}px`;
+    }
+    function openPopover(button) {
+      if (popAnchor) { closePopover(); return; }
+      closePanel();
+      popAnchor = button;
+      button.setAttribute('aria-expanded', 'true');
+      panel = makePanel('hermes-quota-popover');
+      panel.dataset.quotaPopover = '';
+      panel.setAttribute('role', 'dialog');
+      panel.setAttribute('aria-label', 'Quota & balances');
+      panel.tabIndex = -1;
+      document.body.append(panel);
+      load(true);
+      position();
+      panel.focus({ preventScroll: true });
+    }
+    function closePopover(restore = false) {
+      if (!popAnchor) return;
+      const anchor = popAnchor;
+      anchor.setAttribute('aria-expanded', 'false');
+      popAnchor = null;
+      closePanel();
+      // The chats page underneath shows whatever it had while the popover was
+      // up; redraw it from cache so it is never stale.
+      if (pagePanel?.isConnected) { panel = pagePanel; load(false); }
+      if (restore) anchor.focus();
+    }
+    // Chats-header injection: the redesign's actions cluster hook. The button
+    // is prepended, so it sits left of the Mark-all-read control whether or
+    // not that control is rendered (it appears only with unread chats).
+    function mountHeaderButton() {
+      if (disposed) return;
+      for (const head of document.querySelectorAll('[data-slot="portal-sidebar-head-actions"]')) {
+        if (head.querySelector('[data-quota-header]')) continue;
+        const button = el('button');
+        button.type = 'button'; button.dataset.quotaHeader = ''; button.title = 'Quota';
+        button.className = 'portal-sidebar-search-toggle';
+        button.setAttribute('aria-label', 'Quota'); button.setAttribute('aria-haspopup', 'dialog');
+        button.setAttribute('aria-expanded', 'false'); button.setAttribute('aria-controls', 'hermes-quota-popover');
+        const glyph = el('span', 'codicon codicon-dashboard');
+        glyph.setAttribute('aria-hidden', 'true');
+        button.append(glyph);
+        button.addEventListener('click', event => { event.stopPropagation(); openPopover(button); });
+        head.prepend(button);
+      }
+      if (popAnchor && !popAnchor.isConnected) closePopover();
     }
     function resetLabel(value) {
       const date = new Date(value);
@@ -446,29 +517,41 @@ export default {
         panel.replaceChildren(gateway);
       }
     }
-    function attachView(container) {
-      detachView();
-      activeRoot=container;
-      panel=el('div','quota-surface');panel.dataset.quotaSurface='';panel.id='hermes-quota-surface';
-      container.replaceChildren(panel);
-      load(true);
-      return ()=>detachView(container);
-    }
     function QuotaPage() {
       const ref=useRef(null);
       useEffect(()=>{
         const container=ref.current;
         if (!container || disposed) return;
-        return attachView(container);
+        pagePanel=makePanel('hermes-quota-surface');
+        container.replaceChildren(pagePanel);
+        if (!popAnchor) {panel=pagePanel;load(true);}
+        return ()=>{if (panel===pagePanel) panel=null;pagePanel=null;};
       },[]);
       return jsx('div',{className:'h-full overflow-auto','data-quota-page':'',role:'region','aria-label':'Quota & balances',ref});
     }
-    const onScopeChange=()=>{lastPayload=null;if (panel && !disposed) load(true);};
+    const onScopeChange=()=>{lastPayload=null;if (popAnchor) closePopover();else if (panel && !disposed) load(true);};
     const unsub=host.state.profile.subscribe(onScopeChange);
     const unsubGateway=host.state.gateway.subscribe(onScopeChange);
+    const observer=new MutationObserver(mountHeaderButton);
+    observer.observe(document.body,{subtree:true,childList:true});
+    mountHeaderButton();
+    ctx.addEventListener(document,'pointerdown',e=>{if(popAnchor && !panel.contains(e.target) && !popAnchor.contains(e.target)) closePopover();},true);
+    ctx.addEventListener(document,'keydown',e=>{
+      if(!popAnchor)return;
+      if(e.key === 'Escape'){e.preventDefault();closePopover(true);}
+      if(e.key === 'Tab') {
+        const controls=[...panel.querySelectorAll('button:not(:disabled), details > summary')];
+        if(!controls.length){e.preventDefault();panel.focus();return;}
+        const index=controls.indexOf(document.activeElement);
+        if(e.shiftKey && index<=0){e.preventDefault();controls.at(-1).focus();}
+        else if(!e.shiftKey && (index===-1 || index===controls.length-1)){e.preventDefault();controls[0].focus();}
+      }
+    });
+    ctx.addEventListener(window,'resize',position);
+    ctx.addEventListener(document,'scroll',position,true);
     ctx.register({id:'page',area:ROUTES_AREA,data:{path:QUOTA_ROUTE},render:()=>jsx(QuotaPage,{})});
     ctx.register({id:'nav',area:SIDEBAR_NAV_AREA,data:{path:QUOTA_ROUTE,label:'Quota',codicon:'dashboard'}});
-    ctx.register({id:'show',area:PALETTE_AREA,data:{id:'quota-show',label:'Show quota and balances',keywords:['usage','limits','subscription','credit','balance','budget'],run:()=>host.navigate(QUOTA_ROUTE)}});
-    ctx.onDispose(()=>{disposed=true;detachView();unsub?.();unsubGateway?.();style.remove();snapshots.clear();});
+    ctx.register({id:'show',area:PALETTE_AREA,data:{id:'quota-show',label:'Show quota and balances',keywords:['usage','limits','subscription','credit','balance','budget'],run:()=>{closePopover();host.navigate(QUOTA_ROUTE);}}});
+    ctx.onDispose(()=>{disposed=true;observer.disconnect();closePopover();closePanel();unsub?.();unsubGateway?.();style.remove();snapshots.clear();});
   }
 };

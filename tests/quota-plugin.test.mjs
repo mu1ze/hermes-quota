@@ -144,25 +144,22 @@ test('Cached values never cross gateway boundaries',async()=>{
  const h=await setup({providers:[{slug:'private-provider',name:'Previous gateway provider',authenticated:true}]});
  try{const button=document.querySelector('[data-quota-trigger]');button.click();await h.tick();button.click();globalThis.__quotaSDK.host.activeConnectionId=()=> 'different-gateway';globalThis.__quotaSDK.queryClient.fetchQuery=()=>new Promise(()=>{});button.click();assert.doesNotMatch(document.querySelector('[data-quota-popover]').textContent,/Previous gateway provider/);}finally{h.cleanup();}
 });
-test('Quota-only snapshot avoids heavyweight model-picker and billing RPCs',async()=>{
- const h=await setup(new Error('Legacy model picker must not run'),new Error('Legacy agy must not run'),new Error('Legacy credits must not run'),new Error('Legacy billing must not run'));
- const apiCalls=[];h.dom.window.hermesDesktop={api:async args=>{apiCalls.push(args);return {version:2,providers:[{slug:'openai-codex',name:'Codex',authenticated:true,usage:{windows:[{label:'Session',used_percent:23,resets_at:'2099-01-01T00:00:00Z'}]}},{slug:'nous',name:'Nous Portal',authenticated:true,billing:{usage:{available:true,total_spendable_display:'$20.75',subscription_remaining_display:'$20.75',topup_remaining_display:'$0.00'}}}],credits:{providers:[{slug:'venice',name:'Venice',status:'ok',balances:[{label:'Credits',remaining:12.34,currency:'USD',scope:'account'}]}]},antigravity:null};}};
- try{document.querySelector('[data-quota-trigger]').click();await h.tick();const p=document.querySelector('[data-quota-popover]');assert.match(p.textContent,/77% left/);assert.match(p.textContent,/\$20.75/);assert.match(p.textContent,/12.34 USD/);assert.equal(apiCalls.length,1);assert.equal(apiCalls[0].path,'/api/plugins/quota-fast/snapshot');assert.equal(h.calls.length,0);assert.equal(p.querySelector('.quota-action').disabled,false);}finally{h.cleanup();}
+test('Stock installs use shipped RPCs and plugin routes without probing quota-fast',async()=>{
+ const h=await setup({providers:[{slug:'openai-codex',name:'Codex',authenticated:true,usage:{windows:[{label:'Session',used_percent:23,resets_at:'2099-01-01T00:00:00Z'}]}}]},null,{providers:[{slug:'venice',name:'Venice',status:'ok',balances:[{label:'Credits',remaining:12.34,currency:'USD',scope:'account'}]}]});
+ const apiCalls=[];h.dom.window.hermesDesktop={api:async args=>{apiCalls.push(args);return new Promise(()=>{});}};
+ try{document.querySelector('[data-quota-trigger]').click();await h.tick();const p=document.querySelector('[data-quota-popover]');assert.match(p.textContent,/77% left/);assert.match(p.textContent,/12.34 USD/);assert.equal(apiCalls.length,0);assert.ok(h.calls.some(c=>c.method==='model.options'));assert.ok(h.calls.some(c=>c.method==='REST'&&c.params==='/credits'));assert.ok(h.calls.some(c=>c.method==='REST'&&c.params==='/antigravity'));assert.equal(p.dataset.quotaSource,'gateway');}finally{h.cleanup();}
 });
-test('A gateway without the fast endpoint retains working legacy quota',async()=>{
- const h=await setup({providers:[{slug:'openai-codex',name:'Codex',authenticated:true,usage:{windows:[{label:'Session',used_percent:23,resets_at:'2099-01-01T00:00:00Z'}]}}]});
- h.dom.window.hermesDesktop={api:async()=>{throw new Error('Unavailable fast namespace')}};
- try{document.querySelector('[data-quota-trigger]').click();await h.tick();const p=document.querySelector('[data-quota-popover]');assert.match(p.textContent,/77% left/);assert.doesNotMatch(p.textContent,/Unavailable fast namespace/);assert.equal(p.dataset.quotaSource,'legacy');}finally{h.cleanup();}
+test('Missing or disabled gateway backend keeps UI visible and explains what is unavailable',async()=>{
+ const h=await setup({providers:[{slug:'openai-codex',name:'Codex',authenticated:true,usage:{windows:[{label:'Session',used_percent:23,resets_at:'2099-01-01T00:00:00Z'}]}}]},new Error('404 Not Found'),new Error('404 Not Found'),{ok:true,logged_in:true,balance_usd:'9.50'});
+ try{document.querySelector('[data-quota-trigger]').click();await h.tick();const p=document.querySelector('[data-quota-popover]');assert.match(p.textContent,/77% left/);assert.match(p.textContent,/9.50 USD/);assert.match(p.textContent,/API-key balances unavailable/);assert.doesNotMatch(p.textContent,/404 Not Found|Could not load quota/);}finally{h.cleanup();}
 });
-test('Delayed quota snapshot cannot overwrite a different gateway',async()=>{
- let release;const pending=new Promise(resolve=>{release=resolve});const h=await setup({providers:[]});let connection='first';globalThis.__quotaSDK.host.activeConnectionId=()=>connection;
- h.dom.window.hermesDesktop={api:args=>args.connectionId==='first'?pending:Promise.resolve({version:2,providers:[{slug:'second',name:'Second gateway',authenticated:true}],credits:{providers:[]}})};
- try{const b=document.querySelector('[data-quota-trigger]');b.click();await h.tick();b.click();connection='second';b.click();await h.tick();release({version:2,providers:[{slug:'first',name:'First gateway',authenticated:true}],credits:{providers:[]}});await h.tick();const p=document.querySelector('[data-quota-popover]');assert.match(p.textContent,/Second gateway/);assert.doesNotMatch(p.textContent,/First gateway/);}finally{h.cleanup();}
-});
-test('Fast snapshot preserves configured providers and spend without inventing Antigravity',async()=>{
- const h=await setup(new Error('Legacy must not run'));
- h.dom.window.hermesDesktop={api:async()=>({version:2,providers:[{slug:'openrouter',name:'OpenRouter',authenticated:false,status:'configured',reasonCode:'credential_missing',profiles:['default']},{slug:'anthropic',name:'Anthropic',authenticated:true}],credits:{providers:[],spend:[{slug:'anthropic',name:'Anthropic',status:'ok',source:'provider',coverage:'account',amount:12.34,currency:'USD',periodStart:'2099-01-01T00:00:00Z',periodEnd:'2099-01-15T00:00:00Z'}]},antigravity:{status:'unavailable',windows:[]}})};
- try{document.querySelector('[data-quota-trigger]').click();await h.tick();const p=document.querySelector('[data-quota-popover]');assert.match(p.textContent,/OpenRouter/);assert.match(p.textContent,/API key unavailable/);assert.match(p.textContent,/12.34 USD/);assert.match(p.textContent,/Provider-reported/);assert.doesNotMatch(p.textContent,/Antigravity/);assert.equal(h.calls.length,0);}finally{h.cleanup();}
+test('Delayed gateway response cannot overwrite a different gateway',async()=>{
+ let release;const pending=new Promise(resolve=>{release=resolve});
+ let connection='first';
+ const h=await setup({providers:[]});
+ globalThis.__quotaSDK.host.activeConnectionId=()=>connection;
+ globalThis.__quotaSDK.host.request=async method=>{if(method==='billing.state')return null;return connection==='first'?pending:{providers:[{slug:'second',name:'Second gateway',authenticated:true}]};};
+ try{const b=document.querySelector('[data-quota-trigger]');b.click();await h.tick();b.click();connection='second';b.click();await h.tick();release({providers:[{slug:'first',name:'First gateway',authenticated:true}]});await h.tick();const p=document.querySelector('[data-quota-popover]');assert.match(p.textContent,/Second gateway/);assert.doesNotMatch(p.textContent,/First gateway/);}finally{h.cleanup();}
 });
 test('A provider hidden in the model picker keeps no quota section', async () => {
   const h=await setup({providers:[{slug:'openai-codex',name:'OpenAI Codex',authenticated:true,usage:{windows:[{label:'Session',used_percent:23}]}},{slug:'venice',name:'Venice',authenticated:true}]},null,{providers:[{slug:'venice',name:'Venice',status:'ok',balances:[{label:'Credits',remaining:12.34,currency:'USD',scope:'account'}]}]});

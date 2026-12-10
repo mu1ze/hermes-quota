@@ -300,7 +300,7 @@ export default {
       const previousFocus=document.activeElement;
       const focusedKey=panel.contains(previousFocus) && previousFocus?.tagName==='SUMMARY' ? detailKey(previousFocus.parentElement) : null;
       const wasRefresh=panel.contains(previousFocus) && previousFocus?.hasAttribute('data-quota-refresh');
-      panel.replaceChildren();panel.dataset.quotaSource=payload?.version===2 ? 'snapshot-v2' : 'legacy';
+      panel.replaceChildren();panel.dataset.quotaSource='gateway';
       panel.setAttribute('aria-busy',String(updating));
       const gateway=header(updating);panel.append(gateway);
       const picker=pickerVisibility();
@@ -386,36 +386,9 @@ export default {
       else showLoading();
       position();
       try {
-        // A quota-only endpoint avoids model-catalog discovery and full payment
-        // settings on every click. Pin the native authenticated transport to the
-        // selected gateway/profile; older gateways retain the legacy fallback.
-        if (typeof window.hermesDesktop?.api==='function') {
-          try {
-            const connectionId=host.activeConnectionId?.() || 'local';
-            const profile=host.state.profile.get() || 'default';
-            const snapshot=await queryClient.fetchQuery({queryKey:['quota-snapshot-v2',key],staleTime:30000,gcTime:120000,retry:false,queryFn:()=>window.hermesDesktop.api({connectionId,profile,method:'GET',path:'/api/plugins/quota-fast/snapshot',timeoutMs:15000})});
-            if (disposed || !panel || run!==sequence || scope()!==key) return;
-            if (snapshot?.version===2 && Array.isArray(snapshot.providers) && Array.isArray(snapshot.credits?.providers)) {
-              const roster=new Map(snapshot.providers.map(p=>[providerKey(p),{...p,configured:true}]));
-              for (const s of Array.isArray(snapshot.credits.spend) ? snapshot.credits.spend : []) {
-                if (!s || typeof s.slug!=='string' || !s.slug) continue;
-                const previous=roster.get(providerKey(s)) || {slug:s.slug,name:s.name || s.slug,configured:true};
-                roster.set(providerKey(s),{...previous,spend:[...(previous.spend || []),s]});
-              }
-              const hasAgy=snapshot.providers.some(p=>/antigravity/i.test(`${p.slug} ${p.name}`));
-              const antigravity=!hasAgy && snapshot.antigravity?.status==='unavailable' ? null : snapshot.antigravity;
-              const data={...snapshot,providers:[...roster.values()],antigravity,inventoryUnavailable:false,creditsPending:false};
-              lastPayload=data;
-              const results=[{status:'fulfilled',value:{providers:data.providers}},{status:'fulfilled',value:data.antigravity},{status:'fulfilled',value:data.credits},{status:'fulfilled',value:null}];
-              snapshots.delete(key);snapshots.set(key,{data,results,savedAt:Date.now()});
-              while (snapshots.size>8) snapshots.delete(snapshots.keys().next().value);
-              draw(data);return;
-            }
-          } catch { /* Unsupported gateway: keep the established read paths. */ }
-          if (disposed || !panel || run!==sequence || scope()!==key) return;
-        }
-        // ctx.rest is scoped to THIS plugin on the connected gateway. No local
-        // CLI execution or credential handling occurs in the Desktop renderer.
+        // Use the shipped gateway RPCs and this plugin's own ctx.rest routes in
+        // parallel. No local CLI execution or credential handling occurs in the
+        // Desktop renderer.
         const results=cached ? cached.results.map(r=>({...r})) : Array.from({length:4},()=>({status:'pending'}));
         let remaining=4;
         const requests=[

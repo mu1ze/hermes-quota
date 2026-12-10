@@ -16,7 +16,7 @@ from pathlib import Path
 
 import httpx
 
-_API_PATH = Path(__file__).resolve().parents[1] / "quota" / "dashboard" / "plugin_api.py"
+_API_PATH = Path(__file__).resolve().parents[2] / "dashboard" / "plugin_api.py"
 _spec = importlib.util.spec_from_file_location("quota_plugin_api", _API_PATH)
 assert _spec is not None and _spec.loader is not None
 api = importlib.util.module_from_spec(_spec)

@@ -5,7 +5,7 @@ const browser=await chromium.launch({headless:true});
 try{
  const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.setContent('<nav data-test-rail></nav><main data-test-workspace></main>');
- let source=await readFile(new URL('../plugin.js',import.meta.url),'utf8');
+ let source=await readFile(new URL('../desktop/plugin.js',import.meta.url),'utf8');
  source=source
    .replace(/import\s*\{[^}]+\}\s*from\s*['"]react['"];?/, 'const {useEffect,useRef}=window.__quotaReact;')
    .replace(/import\s*\{[^}]+\}\s*from\s*['"]react\/jsx-runtime['"];?/, 'const {jsx}=window.__quotaJsx;')

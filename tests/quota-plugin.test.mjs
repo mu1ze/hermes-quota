@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
-const path = new URL('../plugin.js',import.meta.url);
+const path = new URL('../desktop/plugin.js',import.meta.url);
 
 test('Nous subscription gauges show remaining fractions and plan name',async()=>{
  const h=await setup({providers:[{slug:'nous',name:'Nous',authenticated:true,plan_usage:{kind:'usage_window',plan:'Pro',gauges:[{label:'week',left_fraction:0.42,resets_at_ms:4070908800000}]}}]});

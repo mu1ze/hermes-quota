@@ -4,7 +4,7 @@ const browser=await chromium.launch({headless:true});
 const page=await browser.newPage({viewport:{width:1000,height:700}});
 const errors=[];page.on('pageerror',e=>errors.push(e.message));
 await page.setContent(`<style>:root{--ui-bg-elevated:#302d29;--ui-bg-secondary:#45413a;--ui-stroke-primary:#57524b;--ui-text-primary:#dedbd4;--foreground:#dedbd4;--ui-text-secondary:#b8b4ac;--ui-text-tertiary:#8b8880;--ui-stroke-secondary:#44413c;--ui-stroke-tertiary:#35322f;--ui-sidebar-surface-background:#24221f;--ui-control-hover-background:#302d28;--ui-accent:#d0ac78}html,body{height:100%;margin:0;background:#1e1c1a;color:var(--foreground);font:13px system-ui}body{display:flex}nav{box-sizing:border-box;width:230px;height:100%;background:var(--ui-sidebar-surface-background);padding:55px 10px}nav button{border:0;background:transparent;color:inherit;font:inherit;padding:8px;cursor:pointer}main{flex:1;height:100%;min-width:0}.h-full{height:100%}.overflow-auto{overflow:auto}</style><nav data-test-rail></nav><main data-test-workspace>Quota plugin — isolated UI test fixture</main>`);
-let source=await readFile(new URL('../plugin.js',import.meta.url),'utf8');
+let source=await readFile(new URL('../desktop/plugin.js',import.meta.url),'utf8');
 source=source
   .replace(/import\s*\{[^}]+\}\s*from\s*['"]react['"];?/, 'const {useEffect,useRef}=window.__quotaReact;')
   .replace(/import\s*\{[^}]+\}\s*from\s*['"]react\/jsx-runtime['"];?/, 'const {jsx}=window.__quotaJsx;')

@@ -1,0 +1,14 @@
+name: quota
+manifest_version: 2
+version: 1.0.0
+kind: backend
+description: "Unified Hermes Desktop UI and gateway backend for provider quotas, OAuth subscription limits, API-key credit balances, and Antigravity usage. Read-only; never exposes key material."
+author: mu1ze
+license: MIT
+homepage: https://github.com/mu1ze/hermes-quota
+platforms:
+  - linux
+  - macos
+  - windows
+requires_hermes: ">=0.22.0"
+capabilities: []

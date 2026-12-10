@@ -1,14 +1,35 @@
 # Quota
 
-A Hermes Desktop plugin that shows provider quotas and balances in a sidebar popup.
+A unified Hermes Desktop and gateway plugin that shows provider quotas, OAuth subscription limits, API-key credit balances, and Antigravity usage on a dedicated **Quota** page. Works on Hermes `v0.22.0` through `v1.0.0` (both the redesigned and classic shells, plus the `v1.0.0` browser Webapp).
 
 ## Install
 
-Copy `plugin.js` into `$HERMES_HOME/desktop-plugins/quota/` (default: `~/.hermes/desktop-plugins/quota/`). Desktop loads disk plugins automatically; if needed, use **⌘K → Reload desktop plugins**. Disable it in Desktop’s plugin settings.
+Install this repository as a single unified package at `$HERMES_HOME/plugins/quota/` (default: `~/.hermes/plugins/quota/`):
 
-This repository contains the Desktop frontend (`plugin.js`) and a gateway adapter (`gateway/quota/`) for API-key credit balances, OAuth subscription remaining quota (Anthropic session limits, OpenAI Codex session windows and credit balance, xAI SuperGrok weekly usage and prepaid balance), and Antigravity subscription quota. The built-in model and Nous billing RPCs do not require an additional adapter. Spend reporting still requires a compatible gateway endpoint; that adapter is not included. This plugin is not listed in the Hermes Marketplace.
+```sh
+git clone https://github.com/mu1ze/hermes-quota ~/.hermes/plugins/quota
+hermes plugins enable quota
+```
 
-Click **Quota** in the sidebar to open the lightweight anchored popover. Escape or clicking outside closes it. There is also a **Show quota and balances** command.
+Then enable **Quota** in Desktop under **Capabilities → Plugins** (and click **Rescan** if the app was already open). Both halves ship opt-in: `hermes plugins enable quota` enables the gateway backend (`dashboard/plugin_api.py`), while the Desktop toggle enables the UI (`desktop/plugin.js`).
+
+### Upgrading from an earlier manual install
+
+If you previously copied `plugin.js` by hand into `~/.hermes/desktop-plugins/quota/`, **remove that old folder before upgrading**:
+
+```sh
+rm -rf ~/.hermes/desktop-plugins/quota
+```
+
+Hermes deliberately does not overwrite a manually installed `desktop-plugins/<id>/` copy with a unified package, so an old standalone copy will mask the upgrade. After removing it, run **Capabilities → Plugins → Rescan** (or restart Hermes Desktop) and check `hermes plugins doctor quota` if edits do not appear.
+
+### Remote gateways or Desktop-only install
+
+Unified auto-copying only applies to packages installed locally on the Desktop host. If Desktop connects to a remote gateway (or you want the UI without the gateway backend), copy `desktop/plugin.js` into `~/.hermes/desktop-plugins/quota/plugin.js` on the Desktop machine and use **⌘K → Reload desktop plugins** if needed. When the gateway backend is missing or disabled, the **Quota** page stays visible and shows built-in `model.options` and `billing.state` data while noting that API-key balances are unavailable.
+
+This repository contains the Desktop frontend (`desktop/plugin.js`) and gateway backend (`plugin.yaml`, `dashboard/`) for API-key credit balances, OAuth subscription remaining quota (Anthropic session limits, OpenAI Codex session windows and credit balance, xAI SuperGrok weekly usage and prepaid balance), and Antigravity subscription quota. The built-in model and Nous billing RPCs do not require an additional adapter. Spend reporting still requires a compatible gateway endpoint; that adapter is not included. This plugin is not listed in the Hermes Marketplace.
+
+Open **Quota** from the navigation rail (redesign), sidebar navigation (classic), or the **Show quota and balances** command (`⌘K` / `Ctrl+K`).
 
 ## Data
 
@@ -44,7 +65,7 @@ Fixture tests verify rendering, not which providers are available on your gatewa
 
 ## Gateway adapter: API-key credit balances
 
-`gateway/quota/` is the backend that serves `ctx.rest('/credits')` (mounted at `/api/plugins/quota/credits` on the selected gateway). It reports balances for every provider configured with an **API key** in the active profile — credential-pool entries with `auth_type: api_key` plus registry env-var keys — and remaining subscription quota for OAuth accounts (Anthropic, OpenAI Codex, xAI SuperGrok). The Desktop reads other subscription providers through `model.options` and native `billing.state`.
+`dashboard/plugin_api.py` (declared by `plugin.yaml` and `dashboard/manifest.json`) is the backend that serves `ctx.rest('/credits')` (mounted at `/api/plugins/quota/credits` on the selected gateway). It reports balances for every provider configured with an **API key** in the active profile — credential-pool entries with `auth_type: api_key` plus registry env-var keys — and remaining subscription quota for OAuth accounts (Anthropic, OpenAI Codex, xAI SuperGrok). The Desktop reads other subscription providers through `model.options` and native `billing.state`.
 
 Supported balance APIs:
 
@@ -71,10 +92,10 @@ SuperGrok OAuth accounts (`xai-oauth` credential pool) report their included wee
 
 **Reload caveat:** with the default `plugins.isolation: in_process`, an already-mounted plugin keeps its imported module until the gateway restarts. After updating `plugin_api.py`, run `hermes gateway restart` from a shell outside the gateway (or wait for the next restart) before the new code serves requests.
 
-Install on the gateway machine:
+Install on a headless/remote gateway machine (for local installs, see [Install](#install) above):
 
 ```sh
-cp -R gateway/quota ~/.hermes/plugins/quota
+git clone https://github.com/mu1ze/hermes-quota ~/.hermes/plugins/quota
 hermes plugins enable quota
 ```
 
@@ -98,7 +119,7 @@ Backend provider access, cost-record coverage, and activation are separate verif
 
 ## UI integration
 
-The current `sidebar.nav` SDK contribution supports routes only, not click actions or custom renderers. This plugin therefore owns one DOM row appended to the sidebar's existing navigation menu, located through its stable `data-tour` hook. All DOM nodes, observers, timers and listeners are disposed on unload. No app source is modified. This hook may need updating if Desktop changes its sidebar structure. The DOM hook is not a supported catalog contribution; a Marketplace submission would require replacing it with a supported SDK surface.
+Quota uses the supported Desktop Plugin SDK surfaces: a `/quota` page (`ROUTES_AREA`, full-height `h-full` root), a **Quota** navigation entry (`SIDEBAR_NAV_AREA`), and the **Show quota and balances** palette command (`PALETTE_AREA` → `host.navigate('/quota')`). It works in both the redesigned navigation rail and the classic sidebar without relying on DOM selectors or modifying app source. All styles, subscriptions, and timers are disposed on unload.
 
 ## Verification
 

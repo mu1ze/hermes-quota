@@ -62,6 +62,22 @@ test('Unsupported balances and billing permissions are explicit and raw messages
  const h=await setup({providers:[]},null,{providers:[{slug:'openai',name:'OpenAI',status:'unsupported',message:'private-message',balances:[]},{slug:'openrouter',name:'OpenRouter',status:'unavailable',messageCode:'permission_required',balances:[{label:'API key budget',scope:'key',remaining:3,currency:'USD'}]}]});
  try{document.querySelector('[data-quota-nav]').click();await h.tick();const p=document.querySelector('[data-quota-surface]');assert.match(p.textContent,/No balance API/);assert.match(p.textContent,/billing permission/);assert.match(p.textContent,/API key budget/);assert.doesNotMatch(p.textContent,/private-message|No connected providers/);}finally{h.cleanup();}
 });
+test('Providers with nothing to show collapse into one Unavailable list with reasons',async()=>{
+ const h=await setup({providers:[{slug:'codex',name:'Codex',authenticated:true,usage:{windows:[{label:'Weekly',used_percent:20}]}},{slug:'openrouter',name:'OpenRouter',authenticated:false,configured:true,reasonCode:'credential_missing',profiles:['bot-a']}]},new Error('private stderr'),{providers:[{slug:'openai',name:'OpenAI',status:'unsupported',balances:[]}]});
+ try{
+  document.querySelector('[data-quota-nav]').click();await h.tick();const p=document.querySelector('[data-quota-surface]');
+  const names=[...p.querySelectorAll(':scope > .quota-provider > .quota-provider-name')].map(e=>e.textContent);
+  assert.deepEqual(names,['Codex']);
+  const list=p.querySelector('[data-quota-unavailable]');assert.ok(list);assert.equal(list.open,false);assert.equal(p.querySelectorAll('[data-quota-unavailable]').length,1);
+  const items=[...list.querySelectorAll('[data-quota-unavailable-item]')].map(e=>e.dataset.quotaUnavailableItem);
+  assert.deepEqual(items.sort(),['OpenAI','OpenRouter']);
+  assert.match(list.querySelector('summary').getAttribute('aria-label'),/2 providers unavailable/);
+  const router=list.querySelector('[data-quota-unavailable-item="OpenRouter"]').textContent;assert.match(router,/sign-in or API key unavailable/);assert.match(router,/bot-a/);
+  assert.match(list.querySelector('[data-quota-unavailable-item="OpenAI"]').textContent,/No balance API/);
+  list.open=true;p.querySelector('[data-quota-refresh]').click();await h.tick();
+  assert.equal(p.ownerDocument.querySelector('[data-quota-unavailable]').open,true);
+ }finally{h.cleanup();}
+});
 test('Invalid credit numbers never appear as real balances',async()=>{
  const h=await setup({providers:[]},null,{providers:[{slug:'bad',name:'Bad',status:'ok',balances:[{label:'NaN',remaining:NaN,currency:'USD'},{label:'Infinity',remaining:Infinity,currency:'USD'},{label:'String',remaining:'5',currency:'USD'},{label:'Broken currency',remaining:5,currency:'<script>'}]}]});
  try{document.querySelector('[data-quota-nav]').click();await h.tick();const p=document.querySelector('[data-quota-surface]');assert.equal(p.querySelectorAll('[data-quota-balance]').length,0);assert.match(p.textContent,/Balance not reported/);assert.doesNotMatch(p.textContent,/NaN|Infinity|<script>/);}finally{h.cleanup();}

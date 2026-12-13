@@ -43,7 +43,9 @@ export default {
       summary.setAttribute('aria-label',owner ? `${label}: ${owner}` : label);
       summary.title=summary.getAttribute('aria-label');
       summary.replaceChildren(icon(details.hasAttribute('data-warning') ? 'warning' : 'info'));
-      details.lastElementChild.append(el('div','quota-note',text));
+      const line=el('div','quota-note',text);
+      if (warning) line.dataset.quotaWarning='';
+      details.lastElementChild.append(line);
     }
     function statusIcon(name,label,state) {
       const mark=el('span','quota-status-icon');mark.dataset.quotaState=state;
@@ -95,6 +97,15 @@ export default {
       @keyframes quota-turn{to{transform:rotate(360deg)}}
       @media(prefers-reduced-motion:reduce){.quota-loading{animation:none}}
       .quota-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+      .quota-unavailable{margin-top:11px;padding-top:9px;border-top:1px solid var(--ui-stroke-secondary)}
+      .quota-unavailable>summary{display:flex;align-items:center;gap:6px;width:100%;box-sizing:border-box;padding:4px;margin:0 -4px;list-style:none;font-size:12px;color:var(--ui-text-secondary)}
+      .quota-unavailable>summary::-webkit-details-marker{display:none}
+      .quota-unavailable>summary>.quota-count{margin-left:auto;font-variant-numeric:tabular-nums}
+      .quota-unavailable>summary::after{content:'';width:5px;height:5px;margin:0 3px 2px 2px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);transition:transform .15s}
+      .quota-unavailable[open]>summary::after{transform:rotate(45deg)}
+      .quota-unavailable[open]>summary{color:var(--ui-text-primary)}
+      .quota-unavailable-item{padding:7px 0 0 20px}.quota-unavailable-item+.quota-unavailable-item{margin-top:7px;border-top:1px solid var(--ui-stroke-secondary)}
+      .quota-unavailable-item .quota-note{margin-top:1px}
       .quota-placeholder{display:grid;gap:9px;margin-top:12px;padding:10px 0;border-top:1px solid var(--ui-stroke-secondary)}
       .quota-placeholder span{display:block;width:65%;height:5px;background:var(--ui-stroke-secondary);border-radius:2px}
       .quota-placeholder span+span{width:100%}
@@ -208,7 +219,7 @@ export default {
       if (!panel || !result) return;
       const block=providerSection('Antigravity','antigravity');
       if (result.status !== 'ok' || !Array.isArray(result.windows)) {
-        note(block,'Quota unavailable · check the gateway quota backend',true);panel.append(block);return;
+        note(block,'Quota unavailable · check the gateway quota backend',true);place(block);return;
       }
       const pools=new Map();
       for (const w of result.windows) {
@@ -230,7 +241,7 @@ export default {
       }
       const checked=new Date(result.fetchedAt);
       if (result.fetchedAt && Number.isFinite(checked.getTime())) note(block,`Gateway checked ${checked.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'})}`);
-      panel.append(block);
+      place(block);
     }
     function addCredits(container, record, quiet = false) {
       if (!record) return;
@@ -294,6 +305,35 @@ export default {
       }
       if (!count && (typeof billing.balance_usd==='number' || typeof billing.balance_usd==='string' && /^-?\d+(?:\.\d+)?$/.test(billing.balance_usd)) && Number.isFinite(Number(billing.balance_usd))) add('Credit balance',`${new Intl.NumberFormat(undefined,{minimumFractionDigits:2,maximumFractionDigits:6}).format(Number(billing.balance_usd))} USD`);
       return count;
+    }
+    // Sections with nothing to show are gathered into one collapsed caution
+    // list instead of a stack of empty headings, each with its reason(s).
+    let hidden=[];
+    function place(block) {
+      if (block.querySelector('.quota-window')) {panel.append(block);return;}
+      const notes=[...block.querySelectorAll('.quota-note')];
+      const warnings=[...new Set(notes.filter(n=>n.hasAttribute('data-quota-warning')).map(n=>n.textContent))];
+      const bots=notes.map(n=>n.textContent).filter(t=>t.startsWith('Bots: '));
+      hidden.push({name:block.dataset.quotaDetailOwner,reasons:warnings.length ? warnings : ['No usage data reported'],bots:[...new Set(bots)]});
+    }
+    function drawHidden(wasOpen,wasFocused) {
+      if (!hidden.length) return;
+      const list=el('details','quota-unavailable');list.dataset.quotaUnavailable='';
+      const summary=el('summary','quota-action');
+      const label=`${hidden.length} provider${hidden.length===1 ? '' : 's'} unavailable`;
+      summary.setAttribute('aria-label',label);
+      summary.append(icon('warning'),el('span',null,'Unavailable'),el('span','quota-count',String(hidden.length)));
+      list.append(summary);
+      for (const item of hidden) {
+        const row=el('div','quota-unavailable-item');row.dataset.quotaUnavailableItem=item.name;
+        row.append(el('div','quota-provider-name',item.name));
+        for (const reason of item.reasons) row.append(el('div','quota-note',reason));
+        for (const bots of item.bots) row.append(el('div','quota-note',bots));
+        list.append(row);
+      }
+      if (wasOpen) list.open=true;
+      panel.append(list);
+      if (wasFocused) summary.focus({preventScroll:true});
     }
     const providerKey = p => p.slug === 'venice-ai' ? 'venice' : p.slug;
     // The model picker's hide/disable switches are desktop-local curation
@@ -360,6 +400,9 @@ export default {
       const previousFocus=document.activeElement;
       const focusedKey=panel.contains(previousFocus) && previousFocus?.tagName==='SUMMARY' ? detailKey(previousFocus.parentElement) : null;
       const wasRefresh=panel.contains(previousFocus) && previousFocus?.hasAttribute('data-quota-refresh');
+      const hiddenOpen=!!panel.querySelector('[data-quota-unavailable]')?.open;
+      const hiddenFocused=panel.contains(previousFocus) && !!previousFocus?.parentElement?.hasAttribute('data-quota-unavailable');
+      hidden=[];
       panel.replaceChildren();panel.dataset.quotaSource='gateway';
       panel.setAttribute('aria-busy',String(updating));
       const gateway=header(updating);panel.append(gateway);
@@ -418,13 +461,14 @@ export default {
             note(block,reason[p.reasonCode] || 'Usage not available from this provider',true);
           }
         }
-        panel.append(block);
+        place(block);
       }
       creditRows.forEach((r,i)=>{
         if (shownCredits.has(providerKey(r))) return;
-        const block=providerSection(r.name || r.slug,`credits:${providerKey(r)}:${i}`);addCredits(block,r);panel.append(block);
+        const block=providerSection(r.name || r.slug,`credits:${providerKey(r)}:${i}`);addCredits(block,r);place(block);
       });
       drawAntigravity(antigravity);
+      drawHidden(hiddenOpen,hiddenFocused);
       if (!payload.credits && !payload.creditsPending) note(gateway,'API-key balances unavailable · check the gateway quota backend',true);
       const checked=new Date(payload.credits?.fetchedAt);
       if (payload.credits?.fetchedAt && Number.isFinite(checked.getTime())) note(gateway,`Balances checked ${checked.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'})}`);
